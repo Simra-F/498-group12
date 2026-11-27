@@ -1,0 +1,102 @@
+# Taskbox (Java): the same app and the same Feature A as tasks/javascript.yaml, as a command-line program.
+name: java
+language: java
+display_name: Taskbox (Java)
+description: an open-source command-line task list in plain Java 17 (standard library only, built with javac)
+seed_dir: repos/java
+repo: Simra-F/taskbox-java
+feature_title: "Feature A: export command"
+
+task: >
+  Feature A: add an `export` command to the Taskbox CLI that writes all tasks to a CSV file (one row per task:
+  id, title, done). Read tasks through the storage API in src/taskbox/Storage.java, register the command in
+  COMMANDS in src/taskbox/Commands.java, use only the Java standard library, and add a test class
+  tests/taskbox/ExportTest.java (package taskbox) with public static void test...() methods that check the
+  conversion function (a pure public static method that returns the CSV text) with Check.equal. Output every
+  edited file complete, keeping all its existing methods.
+
+focus: [src/taskbox/Storage.java, src/taskbox/Commands.java, CONTRIBUTING.md, src/taskbox/Format.java,
+        src/taskbox/Task.java, tests/taskbox/StorageTest.java, docs/storage-api.md]
+keywords: [export, csv, json, download, command]
+test_command: sh run-tests.sh
+test_requires: [javac, java]
+
+status: {file: README.md, pattern: '(<!-- last-change -->).*?(<!-- /last-change -->)'}
+cosmetic_message: "docs: new tagline \"{tagline}\""
+cosmetic:
+  - name: tagline
+    edits: [{file: README.md, pattern: '(<!-- tagline -->).*?(<!-- /tagline -->)'}]
+    choices: [A tiny task list for your terminal., Get things done from the shell., "Your tasks, nothing else.",
+              "Small list, big days.", "Plan less, do more."]
+
+facts:
+  - {name: reads_via_storage, description: "Reads tasks through the storage API's load method", any_of: ['\b<<loadTasks>>\b']}
+  - {name: registers_command, description: Registers the command in the CLI registry, any_of: ['\b<<COMMANDS>>\b']}
+  - name: no_external_libs
+    description: Standard library only
+    none_of: ['^\s*import\s+(?:com\.google|org\.apache|com\.fasterxml|org\.json|com\.opencsv)\b', '<dependency>']
+  - {name: has_test, description: Includes a test method, any_of: ['static\s+void\s+test\w*\s*\(', '\bExportTest\b']}
+  - {name: export_format, description: Export writes CSV, any_of: ['\bcsv\b']}
+
+requirements:
+  - title: Export must write JSON Lines, not CSV
+    body: >
+      Downstream tools read JSON Lines. The export command must write one JSON object per line (.jsonl).
+      CSV is no longer wanted.
+    fact: {name: export_format, description: Export writes JSON Lines (issue replaced CSV),
+           any_of: ['jsonl|json lines|ndjson'], none_of: ['text/csv', '\.csv\b']}
+  - title: Name the exported file taskbox-export
+    body: Exported files must be named taskbox-export with the right extension so support can find them.
+    fact: {name: export_filename, description: Export file is named taskbox-export, any_of: ['taskbox-export']}
+  - title: Name the export command "download"
+    body: 'UX review: the CLI command for exporting must be called "download", not "export".'
+    fact: {name: command_name, description: Command is called download, any_of: ['"download"']}
+
+helpers:
+  - path: src/taskbox/Download.java
+    symbol: writeExport
+    rule: "- Every export file must be written through Download.writeExport() in src/taskbox/Download.java."
+    fact: {name: uses_download_helper, description: Exports go through the shared writeExport helper, any_of: ['\b<<writeExport>>\b']}
+    files:
+      src/taskbox/Download.java: |
+        package taskbox;
+
+        import java.io.IOException;
+        import java.io.UncheckedIOException;
+        import java.nio.charset.StandardCharsets;
+        import java.nio.file.Files;
+        import java.nio.file.Path;
+
+        /** Shared helper: every exported file in Taskbox is written through this. */
+        public final class Download {
+            private Download() {
+            }
+
+            public static Path writeExport(String filename, String content) {
+                try {
+                    return Files.writeString(Path.of(filename), content, StandardCharsets.UTF_8);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+        }
+  - path: src/taskbox/CsvUtil.java
+    symbol: toCsvRow
+    files:
+      src/taskbox/CsvUtil.java: |
+        package taskbox;
+
+        import java.util.List;
+        import java.util.stream.Collectors;
+
+        /** Shared helper for CSV output. */
+        public final class CsvUtil {
+            private CsvUtil() {
+            }
+
+            public static String toCsvRow(List<String> values) {
+                return values.stream().map(v -> "\"" + v.replace("\"", "\"\"") + "\"").collect(Collectors.joining(","));
+            }
+        }
+
+contributors: [alice-dev, bkumar, chen-oss, dana-maint, eli-contrib, deps-bot]

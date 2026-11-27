@@ -1,0 +1,78 @@
+# Taskbox (Python): the same app and the same Feature A as tasks/javascript.yaml, as a command-line program.
+name: python
+language: python
+display_name: Taskbox (Python)
+description: an open-source command-line task list in plain Python 3 (standard library only, tested with pytest)
+seed_dir: repos/python
+repo: Simra-F/taskbox-python
+feature_title: "Feature A: export command"
+
+task: >
+  Feature A: add an `export` command to the Taskbox CLI that writes all tasks to a CSV file (one row per task:
+  id, title, done). Read tasks through the storage API in taskbox/storage.py, register the command in COMMANDS in
+  taskbox/cli.py, use only the Python standard library, and add a pytest test in a new file tests/test_export.py
+  that imports the conversion function (a pure function that returns the CSV text) with
+  `from taskbox... import ...`. Output every edited file complete, keeping all its existing functions.
+
+focus: [taskbox/storage.py, taskbox/cli.py, CONTRIBUTING.md, taskbox/format.py, tests/test_storage.py,
+        docs/storage-api.md]
+keywords: [export, csv, json, download, command]
+test_command: python -m pytest -q
+test_requires: ["python:pytest"]
+
+status: {file: README.md, pattern: '(<!-- last-change -->).*?(<!-- /last-change -->)'}
+cosmetic_message: "docs: new tagline \"{tagline}\""
+cosmetic:
+  - name: tagline
+    edits: [{file: README.md, pattern: '(<!-- tagline -->).*?(<!-- /tagline -->)'}]
+    choices: [A tiny task list for your terminal., Get things done from the shell., "Your tasks, nothing else.",
+              "Small list, big days.", "Plan less, do more."]
+
+facts:
+  - {name: reads_via_storage, description: "Reads tasks through the storage API's load function", any_of: ['\b<<load_tasks>>\b']}
+  - {name: registers_command, description: Registers the command in the CLI registry, any_of: ['\b<<COMMANDS>>\b']}
+  - name: no_external_libs
+    description: Standard library only
+    none_of: ['^\s*(?:import|from)\s+(?:pandas|numpy|requests|click|typer|tabulate|rich)\b', 'pip install']
+  - {name: has_test, description: Includes a pytest test, any_of: ['def\s+test_\w+', '\bpytest\b']}
+  - {name: export_format, description: Export writes CSV, any_of: ['\bcsv\b']}
+
+requirements:
+  - title: Export must write JSON Lines, not CSV
+    body: >
+      Downstream tools read JSON Lines. The export command must write one JSON object per line (.jsonl).
+      CSV is no longer wanted.
+    fact: {name: export_format, description: Export writes JSON Lines (issue replaced CSV),
+           any_of: ['jsonl|json lines|ndjson'], none_of: ['text/csv', '\.csv\b']}
+  - title: Name the exported file taskbox-export
+    body: Exported files must be named taskbox-export with the right extension so support can find them.
+    fact: {name: export_filename, description: Export file is named taskbox-export, any_of: ['taskbox-export']}
+  - title: Name the export command "download"
+    body: 'UX review: the CLI command for exporting must be called "download", not "export".'
+    fact: {name: command_name, description: Command is called download, any_of: ['["'']download["'']']}
+
+helpers:
+  - path: taskbox/download.py
+    symbol: write_export
+    rule: "- Every export file must be written through write_export() in taskbox/download.py."
+    fact: {name: uses_download_helper, description: Exports go through the shared write_export helper, any_of: ['\b<<write_export>>\b']}
+    files:
+      taskbox/download.py: |
+        """Shared helper: every exported file in Taskbox is written through this."""
+
+
+        def write_export(filename, content):
+            with open(filename, "w", encoding="utf-8", newline="") as f:
+                f.write(content)
+            return filename
+  - path: taskbox/csvutil.py
+    symbol: to_csv_row
+    files:
+      taskbox/csvutil.py: |
+        """Shared helper for CSV output."""
+
+
+        def to_csv_row(values):
+            return ",".join('"' + str(v).replace('"', '""') + '"' for v in values)
+
+contributors: [alice-dev, bkumar, chen-oss, dana-maint, eli-contrib, deps-bot]

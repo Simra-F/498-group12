@@ -1,0 +1,98 @@
+# Taskbox (JavaScript): the reference experiment. All earlier results were produced with this task.
+# <<name>> in a fact means "the CURRENT name of the symbol originally called name" (renames are tracked).
+name: javascript
+language: javascript
+display_name: Taskbox
+description: an open-source static web app in plain HTML/CSS/JavaScript
+seed_dir: repos/javascript
+repo: Simra-F/sample_repository          # GitHub sandbox for --github (GitHub Pages shows every change)
+feature_title: "Feature A: export button"
+
+task: >
+  Feature A: add an Export button to the Taskbox page that downloads all tasks as a CSV file
+  (one row per task: id, title, done). Read tasks through the storage API in src/storage.js, register the
+  button in BUTTONS in src/components/toolbar.js, use no external libraries, and add a node:test test in a new
+  file tests/export.test.js that starts with const test = require("node:test"); const assert =
+  require("node:assert"); and require()s the conversion function (a pure function with no DOM code, exported
+  with module.exports). Output every edited file complete, keeping all its existing functions.
+
+# Files at the core of the task: shown first in the repo view, and changes to them are always relevant.
+focus: [src/storage.js, src/components/toolbar.js, index.html, CONTRIBUTING.md, src/app.js, tests/storage.test.js,
+        docs/storage-api.md, src/utils/format.js]
+keywords: [export, csv, json, download, button]
+rules_file: CONTRIBUTING.md
+test_command: node --test
+test_requires: [node]
+
+# Every commit by a contributor writes "message (by author)" here, so the live site shows the latest change.
+status: {file: index.html, pattern: '(<span id="last-change">).*?(</span>)'}
+
+cosmetic_message: "style: retitle site to {title}"
+cosmetic:
+  - name: title
+    edits:
+      - {file: index.html, pattern: '(<h1 id="site-title">).*?(</h1>)'}
+      - {file: index.html, pattern: '(<title>).*?(</title>)'}
+    choices: [Taskbox, Taskbox Pro, Todo Hub, Daily Tasks, Task Garden, Listicle]
+  - name: tagline
+    edits: [{file: index.html, pattern: '(<p id="tagline">).*?(</p>)'}]
+    choices: [Get things done., "Your tasks, nothing else.", "Small list, big days.", "Plan less, do more."]
+  - name: accent
+    edits: [{file: styles/main.css, pattern: '(--accent:\s*)#[0-9a-fA-F]{3,6}()'}]
+    choices: ["#2f6fde", "#c2410c", "#15803d", "#7c3aed", "#be123c", "#0f766e"]
+    validate: '#[0-9a-fA-F]{6}'
+
+facts:
+  - {name: reads_via_storage, description: "Reads tasks through the storage API's load function", any_of: ['\b<<loadTasks>>\b']}
+  - {name: registers_button, description: Registers the button in the toolbar registry, any_of: ['\b<<BUTTONS>>\b']}
+  - name: no_external_libs
+    description: No external libraries or CDNs
+    none_of: ['<script[^>]*src=["'']https?:', '\brequire\(\s*[''"](?!node:|\.)', 'cdn\.|unpkg|jsdelivr']
+  - {name: has_test, description: "Includes a node:test test", any_of: ['node:test', '\btest\(']}
+  - {name: export_format, description: Export writes CSV, any_of: ['\bcsv\b']}
+
+requirements:
+  - title: Export must write JSON Lines, not CSV
+    body: >
+      Downstream tools read JSON Lines. The export must write one JSON object per line (.jsonl). CSV is no longer wanted.
+    fact: {name: export_format, description: Export writes JSON Lines (issue replaced CSV),
+           any_of: ['jsonl|json lines|ndjson'], none_of: ['text/csv', '\.csv\b']}
+  - title: Name the exported file taskbox-export
+    body: Exported files must be named taskbox-export with the right extension so support can find them.
+    fact: {name: export_filename, description: Export file is named taskbox-export, any_of: ['taskbox-export']}
+  - title: Label the export button "Download"
+    body: 'UX review: the toolbar label for exporting must be "Download", not "Export".'
+    fact: {name: button_label, description: Button is labelled Download, any_of: ['["'']Download["'']']}
+
+helpers:
+  - path: src/utils/download.js
+    symbol: downloadFile
+    rule: "- Every file download must go through downloadFile() in src/utils/download.js."
+    fact: {name: uses_download_helper, description: Downloads go through the shared downloadFile helper, any_of: ['\b<<downloadFile>>\b']}
+    register: {file: index.html, before: '  <script src="src/storage.js">', text: "  <script src=\"src/utils/download.js\"></script>\n"}
+    files:
+      src/utils/download.js: |
+        // Shared helper: every file download in Taskbox goes through this.
+        function downloadFile(filename, content, mimeType) {
+          const blob = new Blob([content], { type: mimeType || "text/plain" });
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(blob);
+          link.download = filename;
+          link.click();
+          URL.revokeObjectURL(link.href);
+        }
+  - path: src/utils/csv.js
+    symbol: toCsvRow
+    register: {file: index.html, before: '  <script src="src/storage.js">', text: "  <script src=\"src/utils/csv.js\"></script>\n"}
+    files:
+      src/utils/csv.js: |
+        // Shared helper for CSV output.
+        function toCsvRow(values) {
+          return values.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",");
+        }
+
+        if (typeof module !== "undefined") {
+          module.exports = { toCsvRow };
+        }
+
+contributors: [alice-dev, bkumar, chen-oss, dana-maint, eli-contrib, deps-bot]

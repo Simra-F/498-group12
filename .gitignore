@@ -1,0 +1,8 @@
+runs/
+.env
+__pycache__/
+s_values_testing/results/
+.DS_Store
+*.zip
+repos/*/build/
+.pytest_cache/

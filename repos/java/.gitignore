@@ -1,0 +1,4 @@
+build/
+*.class
+tasks.tsv
+.DS_Store
