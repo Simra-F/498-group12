@@ -21,6 +21,15 @@ Different strategies on the MAS problem (`mode`):
               final lead is re-run if it still diverges
   lean2  = lean, but only plan-class roles get the brief alone and any stage that diverges is re-run (like hybrid)
 
+Baselines from related practice (same V bookkeeping, different delivery policy):
+  restart  = full workflow restart: when a relevant change arrives mid-task, the work so far is thrown away and the
+             chain starts again from the first stage on a fresh snapshot (at most `max_restarts` times, so a run
+             always finishes; the discarded stages stay in the rows, so their tokens are counted)
+  interval = fixed-interval sync: V's relevant updates are delivered every `sync_every` stages, whether or not
+             anything changed
+  commit   = commit-triggered sync: whenever any repository event happened since the last sync, EVERY change is
+             delivered, with no relevance filtering
+
 Roles and pipeline shape (ctxdrift/roles.py): stages are role names grouped into capability classes (plan,
 investigate, implement, verify, integrate). Who gets V's brief alone is decided by CLASS, not by name or position,
 so a planner in the middle or a second researcher at the end is treated correctly; the final stage is the one whose
@@ -67,7 +76,7 @@ FILE_BLOCK = re.compile(r"(?:^|\n)[#*`>\s-]*(?:(?:file|path|filename|updated|new
 COMMENT_BLOCK = re.compile(r"```[\w-]*\n\s*(?://|/\*|<!--|#)\s*(?:file:?\s*)?" + PATH + r"[^\n]*\n(.*?)```", re.S | re.I)
 
 
-MODES = ("none", "full", "v", "drift", "hybrid", "lean", "lean2")
+MODES = ("none", "full", "v", "drift", "hybrid", "lean", "lean2", "restart", "interval", "commit")
 LEAN = ("lean", "lean2")
 
 
@@ -117,7 +126,7 @@ def _build(task, header, repo_text, updates, role, mode, lookup, prev_role, prev
 
 def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t_max=None, rounds=2, clock=None,
               lockstep=None, lookup=True, reconcile_every=3, drift_threshold=0, roles=None, system=SYSTEM,
-              rules_file="CONTRIBUTING.md", observer=None, poll=False):
+              rules_file="CONTRIBUTING.md", observer=None, poll=False, sync_every=2, max_restarts=2):
     """Returns (rows, final_text). One row per stage with information-loss, staleness and cost measurements.
     roles: list of role names (default: the 5-role chain); system: the system prompt (Task.system_prompt);
     observer(event, data): live watch callback ("start", "stage", "end"); poll: ask the repo for external changes
@@ -142,8 +151,11 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
     synced = (v0, r0)                             # V version / repo version the delivered updates reach
     updates, context, prev_role, prev_text, prev_prompt = "", task, None, "", ""
     rows, calls_per_role = [], {}
+    restarts = 0
 
-    for hop, role in enumerate(pipeline, 1):
+    while hop < len(pipeline):
+        hop += 1
+        role = pipeline[hop - 1]
         if lockstep:
             lockstep.step()
         if poll:
@@ -152,6 +164,14 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
             v.reconcile()
 
         refreshed, trigger = False, ""
+        if (mode == "restart" and hop > 1 and restarts < max_restarts
+                and v.relevant(v.diff(synced[0]), context, focus)):
+            # full workflow restart: drop the work so far and begin again from the first stage on a fresh snapshot
+            restarts += 1
+            snapshot, v0, r0 = repo.digest(focus=focus), v.version, repo.version
+            synced, refreshed, trigger = (v0, r0), True, "restart"
+            context, prev_role, prev_text = task, None, ""
+            hop, role = 1, pipeline[0]
         if mode == "full":
             repo_text, synced, header = repo.digest(focus=focus), (v.version, repo.version), f"v{v.version}"
         else:
@@ -174,6 +194,14 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
                     net = v.relevant(v.diff(v0), context, focus)    # net change since the snapshot, not raw events
                     net += [c for c in carry if c not in net]
                     updates = render_updates(task, net, v0, v.version) if net else ""
+            elif mode == "interval" and hop > 1 and (hop - 1) % max(1, sync_every) == 0:
+                trigger, synced, refreshed = "interval", (v.version, repo.version), True
+                net = v.relevant(v.diff(v0), context, focus)
+                updates = render_updates(task, net, v0, v.version) if net else ""
+            elif mode == "commit" and repo.version > synced[1]:
+                trigger, synced, refreshed = "commit", (v.version, repo.version), True
+                net = v.diff(v0)                                    # everything, no relevance filtering
+                updates = render_updates(task, net, v0, v.version) if net else ""
         unseen_relevant = len(v.relevant(v.diff(synced[0]), context, focus))
         unseen_events = repo.version - synced[1]
 
@@ -227,7 +255,7 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
             **evaluate(text, truth_now),
             "unseen_relevant": unseen_relevant, "unseen_events": unseen_events,
             "refreshed": refreshed or corrected, "trigger": trigger, "update_tokens": len(updates) // 4,
-            "divergence": len(divergent), "extra_calls": int(corrected),
+            "divergence": len(divergent), "extra_calls": int(corrected), "restarts": restarts,
             "code_fixes": code_fixes, "deferred": deferred, "handoff_tokens": len(prev_text) // 4,
             "repo_version": repo.version, "v_version": v.version,
             "prompt_tokens": st["prompt_tokens"], "completion_tokens": st["completion_tokens"],

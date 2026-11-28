@@ -110,7 +110,8 @@ def parse_s(value: str) -> float:
 
 
 def run_one(scenario, mode, run, cfg, mas_llm, mod_llm, task=None, seed_files=None):
-    """cfg keys: s, t_max, rounds, roles, lockstep, lookup, github, merge, ci, verify, watch, out."""
+    """cfg keys: s, t_max, rounds, roles, lockstep, lookup, github, merge, ci, verify, watch, out, sync_every,
+    max_restarts."""
     task = task if isinstance(task, Task) else load_task(task or "javascript")
     seed_files = seed_files or task.seed()
     if cfg.get("github"):
@@ -138,7 +139,8 @@ def run_one(scenario, mode, run, cfg, mas_llm, mod_llm, task=None, seed_files=No
                                 lockstep=modifier if cfg.get("lockstep") else None, lookup=cfg.get("lookup", True),
                                 drift_threshold=cfg.get("drift_threshold", 0), roles=cfg.get("roles"),
                                 system=task.system_prompt, rules_file=task.rules_file, observer=watcher,
-                                poll=bool(cfg.get("github") and cfg.get("watch")))
+                                poll=bool(cfg.get("github") and cfg.get("watch")),
+                                sync_every=cfg.get("sync_every", 2), max_restarts=cfg.get("max_restarts", 2))
     finally:
         modifier.stop()
 
@@ -239,7 +241,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--task", default="javascript", help=f"task name or YAML path ({', '.join(available())})")
     ap.add_argument("--scenarios", default="static,light,moderate,heavy,churn", help=f"from: {', '.join(LEVELS)}")
-    ap.add_argument("--modes", default="none,full,v,lean", help="also: drift, hybrid, lean2")
+    ap.add_argument("--modes", default="none,full,v,lean", help="also: drift, hybrid, lean2, restart, interval, commit")
+    ap.add_argument("--sync-every", type=int, default=2, help="interval mode: deliver V's updates every k stages")
+    ap.add_argument("--max-restarts", type=int, default=2, help="restart mode: at most this many full restarts per run")
     ap.add_argument("--roles", default="default", help="default | short | long | comma list (name or name:class)")
     ap.add_argument("--drift-threshold", type=int, default=0, help="drift mode: re-run a stage when its output contradicts more than this many V facts")
     ap.add_argument("--runs", type=int, default=2)
@@ -277,7 +281,8 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     cfg = {"s": a.s, "t_max": None if a.t_max < 0 else a.t_max, "rounds": a.rounds, "roles": roles, "lockstep": a.lockstep,
            "lookup": not a.no_lookup, "github": a.github, "merge": not a.no_merge, "ci": not a.no_ci,
-           "verify": not a.no_verify, "drift_threshold": a.drift_threshold, "watch": a.watch, "out": str(out)}
+           "verify": not a.no_verify, "drift_threshold": a.drift_threshold, "watch": a.watch, "out": str(out),
+           "sync_every": a.sync_every, "max_restarts": a.max_restarts}
     if not task.tests_available():
         print(f"Note: cannot run {task.name}'s tests here ({', '.join(task.test_requires)} missing): contributor changes are "
               f"not test-checked and PR test results will show '-'.")
