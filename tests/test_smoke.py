@@ -284,3 +284,22 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn(Path(tempfile.mkdtemp())) if "tmp_path" in fn.__code__.co_varnames else fn()
             print("PASS", name)
+
+
+def test_baseline_modes_restart_interval_commit():
+    from github_modifier.scenarios import LEVELS
+    for mode in ("restart", "interval", "commit"):
+        task = load_task("javascript")
+        repo = LocalRepo(task.seed())
+        truth = Truth(extract(task.seed()), task.facts)
+        m = Modifier(repo, truth, LEVELS["heavy"], task, LLM(backend="mock"), seed=1)
+        rows, final = run_chain(LLM(backend="mock"), repo, task.text, truth, task.keywords, task.focus, mode=mode,
+                                lockstep=m, max_restarts=2, sync_every=2)
+        assert final and rows[-1]["role"] == "lead", mode
+        triggers = {r["trigger"] for r in rows}
+        if mode == "restart":
+            n = sum(r["trigger"] == "restart" for r in rows)
+            assert 1 <= n == rows[-1]["restarts"] <= 2 and len(rows) > 7      # discarded stages stay in the rows
+        else:
+            assert mode in triggers, (mode, triggers)
+            assert any(r["update_tokens"] for r in rows), mode

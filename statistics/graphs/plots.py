@@ -22,6 +22,9 @@ STYLE = {
     "hybrid": dict(color="#e87ba4", marker="P", linestyle=":", label="V + output check"),
     "lean": dict(color="#6250d6", marker="*", linestyle="-", label="V lean (briefs + code fixes)"),
     "lean2": dict(color="#008300", marker="X", linestyle="--", label="V lean + re-run (briefs + hybrid checks)"),
+    "restart": dict(color="#8a5a2b", marker="v", linestyle="-.", label="full restart on change"),
+    "interval": dict(color="#00a3b4", marker="h", linestyle=":", label="fixed-interval sync"),
+    "commit": dict(color="#b3261e", marker="<", linestyle="--", label="commit-triggered sync (unfiltered)"),
 }
 for _m, _c in (("unknown", "#7a7974"),):
     STYLE[_m] = dict(color=_c, marker="x", linestyle="-", label=_m)
