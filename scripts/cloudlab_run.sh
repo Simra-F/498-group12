@@ -35,6 +35,6 @@ step 3 && python3 -u -m ctxdrift.run_experiment --task python --mas-model "$MODE
 
 # 4. Larger model on the main comparison
 step 4 && python3 -u -m ctxdrift.run_experiment --task javascript --mas-model "$BIG" --runs "$RUNS" --s 0 --t-max -1 \
-  --modes none,full,lean2,restart,interval,commit --scenarios moderate,heavy,churn > logs/4_main_js_big.log 2>&1
+  --modes none,full,hybrid,lean,lean2,restart,interval,commit --scenarios moderate,heavy,churn > logs/4_main_js_big.log 2>&1
 
 echo "done: $(ls -d runs/* s_values_testing/results/* 2>/dev/null | wc -l) result folders"
