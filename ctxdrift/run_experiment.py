@@ -23,6 +23,7 @@ from pathlib import Path
 
 from github_modifier.modifier import HopClock, Modifier, Truth
 from github_modifier.scenarios import LEVELS
+from kv_efficiency.server import metrics_change, read_metrics, reset_cache, server_info, summary
 
 from .llm import BACKENDS, LLM
 from .pipeline import MODES, parse_files, run_chain
@@ -131,6 +132,8 @@ def run_one(scenario, mode, run, cfg, mas_llm, mod_llm, task=None, seed_files=No
     modifier = Modifier(repo, truth, LEVELS[scenario], task, mod_llm, seed=run, clock=clock, verify=verify)
     watcher = Watcher(repo, task, scenario, mode, run, cfg.get("out"), github=bool(cfg.get("github"))) if cfg.get("watch") else None
     base = repo.checkpoint()                      # what the MAS's PR is written against
+    reset_cache(mas_llm)                          # each chain starts with an empty cache (vLLM only)
+    metrics_before = read_metrics(mas_llm)
     if not cfg.get("lockstep"):
         modifier.start()
     try:
@@ -143,6 +146,7 @@ def run_one(scenario, mode, run, cfg, mas_llm, mod_llm, task=None, seed_files=No
                                 sync_every=cfg.get("sync_every", 2), max_restarts=cfg.get("max_restarts", 2))
     finally:
         modifier.stop()
+    server_metrics = metrics_change(metrics_before, read_metrics(mas_llm))   # we record metrics for this experiment
 
     # The MAS's pull request: auto-merged into main like any other contributor's
     feature = {"files": [], "merged": None, "tests_pass": None, "stale_in_feature": [], "source": None,
@@ -183,7 +187,7 @@ def run_one(scenario, mode, run, cfg, mas_llm, mod_llm, task=None, seed_files=No
         r.update(scenario=scenario, mode=mode, run=run, task=task.name)
     return rows, {"scenario": scenario, "mode": mode, "run": run, "task": task.name, "modifier_log": modifier.log,
                   "repo_events": len(repo.events), "feature": feature, "final_text": final,
-                  "context_overflows": mas_llm.overflows}
+                  "context_overflows": mas_llm.overflows, "server_metrics": server_metrics}
 
 
 def summarize(rows, meta):
@@ -207,6 +211,14 @@ def summarize(rows, meta):
               f"{sum(r['refreshed'] for r in rs) / n_runs:>10.1f}"
               f"{sum(r['prompt_tokens'] for r in rs) / n_runs:>11.0f}{sum(r['recomputed_tokens'] for r in rs) / n_runs:>11.0f}"
               f"{hit}{pct('merged'):>8}{pct('tests_pass'):>9}")
+    # Numbers measured by vLLM itself (only shown when /metrics could be read)
+    if any(m.get("server_metrics") for m in meta):
+        print(f"\n{'scenario':<10}{'mode':<8}{'TTFT (s)':>10}{'server hit':>11}")
+        for sc, mode in dict.fromkeys((m["scenario"], m["mode"]) for m in meta):
+            ttft, hit_rate = summary([m.get("server_metrics", {}) for m in meta if m["scenario"] == sc and m["mode"] == mode])
+            ttft_text = f"{ttft:.3f}" if ttft is not None else "-"
+            hit_text = f"{100 * hit_rate:.0f}%" if hit_rate is not None else "-"
+            print(f"{sc:<10}{mode:<8}{ttft_text:>10}{hit_text:>11}")
     over = sum(m.get("context_overflows", 0) for m in meta)
     if over:
         print(f"\nWarning: {over} prompts probably exceeded --num-ctx (Ollama truncates them). Raise --num-ctx and rerun.")
@@ -288,7 +300,8 @@ def main(argv=None):
               f"not test-checked and PR test results will show '-'.")
     seed_files = task.seed()
     config = {**vars(a), "task_path": task.path, "language": task.language, "roles": roles,
-              "mas_llm": mas_llm.settings(), "modifier_llm": mod_llm.settings()}
+              "mas_llm": mas_llm.settings(), "modifier_llm": mod_llm.settings(),
+              "server": server_info(mas_llm)}
 
     rows, meta = [], []
     for scenario in scenarios:
