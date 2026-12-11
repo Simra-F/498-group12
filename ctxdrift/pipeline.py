@@ -1,4 +1,19 @@
-"""Agent 1: the multi-agent system building Feature A (default chain, see roles.py for others):
+from __future__ import annotations
+import re
+import time
+from collections import Counter
+
+from kv_efficiency.prefix import recomputed_by_section
+
+from .roles import default_roles, instruction, role_class
+from .source_of_truth import SourceOfTruth, render_updates
+from .symbols import mentions
+from .tracker import evaluate
+
+"""
+This file runs the chain of AI agents and decides what each agent sees in its prompt.
+
+Agent 1: the multi-agent system building Feature A (default chain, see roles.py for others):
   planner -> researcher -> (coder -> reviewer) x rounds -> lead (final PR content)
 
 Different strategies on the MAS problem (`mode`):
@@ -43,14 +58,6 @@ used is rejected or replaced, so a withdrawn proposal is "forgotten" at the next
 Prompt layout (same for all modes, stable parts first so a prefix cache can reuse them):
   TASK | REPOSITORY snapshot | REPOSITORY UPDATES (V only, changes only on refresh) | ROLE | PREVIOUS STAGE
 """
-from __future__ import annotations
-import re
-import time
-
-from .roles import default_roles, instruction, role_class
-from .source_of_truth import SourceOfTruth, render_updates
-from .symbols import mentions
-from .tracker import evaluate
 
 # The default system prompt (the JavaScript Taskbox). Other repositories pass their own, built from the task file
 # (Task.system_prompt: repository name + description), so nothing below is specific to one repository.
@@ -81,11 +88,13 @@ LEAN = ("lean", "lean2")
 
 
 def stages(rounds: int = 2) -> list:
+    # The default list of agents, in order.
     return default_roles(rounds)
 
 
 def parse_files(text: str, existing=()) -> dict:
-    """Files in an answer: a path line followed by a fenced block. `storage.js` maps to `src/storage.js` if unique."""
+    # Get the files an agent wrote in its answer: a path line followed by a code block.
+    # A short path like `storage.js` becomes `src/storage.js` if only one file matches.
     out = {}
     found = FILE_BLOCK.findall(text or "")
     labelled = {path for path, _ in found}
@@ -103,7 +112,8 @@ BRIEF_ONLY = {"lean": ("plan", "investigate"), "lean2": ("plan",)}   # capabilit
 
 
 def _fix_names(text, changes):
-    """Code fix: renamed symbols -> current name, PR-only names -> the name on main."""
+    # Fix wrong names by code (no LLM call): old names and names that only exist in a PR
+    # are replaced with the name that is on main now.
     for c in changes:
         wrong, right = c.names[0], c.names[1]
         text = re.sub(rf"(?<![\w$]){re.escape(wrong)}(?![\w$])", right, text)
@@ -111,6 +121,7 @@ def _fix_names(text, changes):
 
 
 def _lcp(a: str, b: str) -> int:
+    # Number of characters that are the same at the start of a and b.
     n = min(len(a), len(b))
     i = 0
     while i < n and a[i] == b[i]:
@@ -119,7 +130,8 @@ def _lcp(a: str, b: str) -> int:
 
 
 def _build(task, header, repo_text, updates, role, mode, lookup, prev_role, prev_text):
-    prompt = (f"### TASK\n{task}\n\n### REPOSITORY (snapshot at {header})\n{repo_text}\n\n{updates}"
+    # Put one agent's prompt together. Parts that rarely change come first, so the cache can reuse them.
+    prompt =(f"### TASK\n{task}\n\n### REPOSITORY (snapshot at {header})\n{repo_text}\n\n{updates}"
               f"### YOUR ROLE\n{instruction(role)}{FACTS_TAIL}{LOOKUP_HINT if mode == 'v' and lookup else ''}\n\n")
     return prompt + (f"### PREVIOUS STAGE ({prev_role})\n{prev_text}\n" if prev_role else "")
 
@@ -127,10 +139,11 @@ def _build(task, header, repo_text, updates, role, mode, lookup, prev_role, prev
 def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t_max=None, rounds=2, clock=None,
               lockstep=None, lookup=True, reconcile_every=3, drift_threshold=0, roles=None, system=SYSTEM,
               rules_file="CONTRIBUTING.md", observer=None, poll=False, sync_every=2, max_restarts=2):
-    """Returns (rows, final_text). One row per stage with information-loss, staleness and cost measurements.
-    roles: list of role names (default: the 5-role chain); system: the system prompt (Task.system_prompt);
-    observer(event, data): live watch callback ("start", "stage", "end"); poll: ask the repo for external changes
-    (people editing on github.com) before every stage."""
+    # Run every agent in order. Returns (rows, final_text): one row per agent with its scores and costs.
+    #   roles: list of role names (default: the 5-role chain)
+    #   system: the system prompt (Task.system_prompt)
+    #   observer(event, data): live watch callback ("start", "stage", "end")
+    #   poll: check the repo for outside changes (people editing on github.com) before every agent
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}; choose from {MODES}")
     hop = 0
@@ -153,6 +166,7 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
     rows, calls_per_role = [], {}
     restarts = 0
 
+    # One loop = one agent. hop is the agent's position in the chain (1, 2, 3, ...).
     while hop < len(pipeline):
         hop += 1
         role = pipeline[hop - 1]
@@ -163,6 +177,7 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
         if hop % reconcile_every == 0:
             v.reconcile()
 
+        # Step 1: decide what this agent sees, based on the mode.
         refreshed, trigger = False, ""
         if (mode == "restart" and hop > 1 and restarts < max_restarts
                 and v.relevant(v.diff(synced[0]), context, focus)):
@@ -205,6 +220,7 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
         unseen_relevant = len(v.relevant(v.diff(synced[0]), context, focus))
         unseen_events = repo.version - synced[1]
 
+        # Step 2: build the prompt and call the model.
         prompt = _build(task, header, repo_text, updates, role, mode, lookup, prev_role, prev_text)
         truth_now = truth.snapshot()              # grade against what was true when the agent started
 
@@ -212,6 +228,9 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
         text, st = llm.chat(system, prompt, agent=role, tools=[LOOKUP_TOOL] if use_tool else None,
                             tool_fn=(lambda name, args: v.lookup(args.get("name", ""))) if use_tool else None)
         recomputed = (len(prompt) - _lcp(prompt, prev_prompt)) // 4   # what a prefix cache must recompute
+        # Same as above, but split by prompt section (in characters)
+        section_chars = Counter(recomputed_by_section(prompt, prev_prompt))
+        # Step 3: in the checking modes, compare the answer with V and fix it or run it again if needed.
         divergent, corrected = [], False
         if mode in ("drift", "hybrid"):
             divergent = v.divergence(text, v0, task)
@@ -222,6 +241,7 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
                 updates = render_updates(task, net, v0, v.version)
                 retry = _build(task, header, repo_text, updates, role, mode, lookup, prev_role, prev_text)
                 recomputed += (len(retry) - _lcp(retry, prompt)) // 4
+                section_chars.update(recomputed_by_section(retry, prompt))   # the retry adds its own cost
                 text, st2 = llm.chat(system, retry, agent=role)
                 st = _add_stats(st, st2)
                 prompt = retry
@@ -239,6 +259,7 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
                 updates = render_updates(task, net + [c for c in carry + rest if c not in net], v0, v.version)
                 retry = _build(task, header, repo_text, updates, role, mode, lookup, prev_role, prev_text)
                 recomputed += (len(retry) - _lcp(retry, prompt)) // 4
+                section_chars.update(recomputed_by_section(retry, prompt))   # the retry adds its own cost
                 text, st2 = llm.chat(system, retry, agent=role)
                 st = _add_stats(st, st2)
                 text = _fix_names(text, [c for c in v.divergence(text, v0, task) if c.kind in ("rename", "pr")])
@@ -247,6 +268,7 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
                 carry += [c for c in rest if c not in carry]
                 force_next, deferred = True, len(rest)
             divergent = rest
+        # Step 4: save the scores and costs for this agent, then pass its answer to the next one.
         if clock:
             clock.update(st["seconds"])
         calls_per_role[role] = calls_per_role.get(role, 0) + 1
@@ -260,6 +282,7 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
             "repo_version": repo.version, "v_version": v.version,
             "prompt_tokens": st["prompt_tokens"], "completion_tokens": st["completion_tokens"],
             "recomputed_tokens": recomputed, "cached_tokens": st.get("cached_tokens"), "role_class": role_class(role),
+            "recomputed_by_section": {name: chars // 4 for name, chars in section_chars.items() if chars},
             "tool_calls": st["tool_calls"], "seconds": round(st["seconds"], 2), "text": text,
         })
         if observer:

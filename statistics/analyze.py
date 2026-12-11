@@ -1,10 +1,3 @@
-"""Summarize a run_experiment results.json: per-scenario table, overall per mode with standard errors, paired
-differences against the regular system, retention per subagent, most-dropped facts, and the MAS's PRs.
-
-  python3 statistics/analyze.py                       # newest runs/*/results.json
-  python3 statistics/analyze.py runs/20261116-234932  # a specific run
-  python3 statistics/analyze.py --tests               # also re-run the task's tests on seed + the MAS's files
-"""
 from __future__ import annotations
 import argparse
 import collections
@@ -20,8 +13,18 @@ from ctxdrift.pipeline import parse_files  # noqa: E402
 from ctxdrift.run_experiment import run_tests  # noqa: E402
 from ctxdrift.taskspec import load_task  # noqa: E402
 
+DESCRIPTION = """Summarize a run_experiment results.json: per-scenario table, overall per mode with standard errors, paired
+differences against the regular system, retention per subagent, most-dropped facts, recomputed tokens by prompt
+section, and the MAS's PRs.
+
+  python3 statistics/analyze.py                       # newest runs/*/results.json
+  python3 statistics/analyze.py runs/20261116-234932  # a specific run
+  python3 statistics/analyze.py --tests               # also re-run the task's tests on seed + the MAS's files
+"""
+
 
 def mean_se(xs):
+    # Average and standard error of a list of numbers (nan if the list is empty).
     xs = list(xs)
     if not xs:
         return float("nan"), float("nan")
@@ -30,7 +33,7 @@ def mean_se(xs):
 
 
 def chain_stats(rows):
-    """One record per chain (scenario, mode, run)."""
+    # One summary per chain. A chain is identified by (scenario, mode, run).
     by = collections.defaultdict(list)
     for r in rows:
         by[(r["scenario"], r["mode"], r["run"])].append(r)
@@ -49,10 +52,11 @@ def chain_stats(rows):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=DESCRIPTION, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run", nargs="?", help="runs/<timestamp> folder or results.json (default: newest)")
     ap.add_argument("--tests", action="store_true")
     a = ap.parse_args()
+    # Use the run given on the command line, or else the newest one.
     path = a.run or sorted(glob.glob("runs/*/results.json"))[-1]
     if os.path.isdir(path):
         path = os.path.join(path, "results.json")
@@ -132,6 +136,18 @@ def main():
         top = ", ".join(f"{k} {100 * v / len(rs):.0f}%" for k, v in failed.most_common(4))
         st = ", ".join(f"{k} x{v}" for k, v in stale.most_common(3)) or "none"
         print(f"{m:<8} dropped: {top or 'none'}\n{'':<8} stale: {st}")
+
+    # Which prompt section the cache must recompute (only in runs that recorded it)
+    if any("recomputed_by_section" in r for r in rows):
+        print("\n== Recomputed tokens per chain, by prompt section (changing scenarios)")
+        for m in modes:
+            rs = [r for r in rows if r["mode"] == m and r["scenario"] in changing]
+            n_chains = len({(r["scenario"], r["run"]) for r in rs})
+            totals = collections.Counter()
+            for r in rs:
+                totals.update(r.get("recomputed_by_section", {}))
+            parts = [f"{name} {count / n_chains:.0f}" for name, count in totals.most_common()]
+            print(f"{m:<8} {', '.join(parts) or '-'}")
 
     print("\n== The MAS's pull requests")
     fs = [x["feature"] for x in runs]
