@@ -14,7 +14,8 @@ For any backend other than vllm these functions do nothing.
 """
 
 # Parts of metric names we keep. Names differ a little between vLLM versions, so we match by part of the name.
-WANTED = ("time_to_first_token_seconds", "request_prefill_time_seconds", "prefix_cache_queries", "prefix_cache_hits")
+WANTED = ("time_to_first_token_seconds", "request_prefill_time_seconds", "prefix_cache_queries", "prefix_cache_hits",
+          "num_preemptions")   # preemptions: vLLM ran out of cache memory and paused a request
 
 _warned = set()
 

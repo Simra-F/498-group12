@@ -132,7 +132,8 @@ def run_one(scenario, mode, run, cfg, mas_llm, mod_llm, task=None, seed_files=No
     modifier = Modifier(repo, truth, LEVELS[scenario], task, mod_llm, seed=run, clock=clock, verify=verify)
     watcher = Watcher(repo, task, scenario, mode, run, cfg.get("out"), github=bool(cfg.get("github"))) if cfg.get("watch") else None
     base = repo.checkpoint()                      # what the MAS's PR is written against
-    reset_cache(mas_llm)                          # each chain starts with an empty cache (vLLM only)
+    if not cfg.get("keep_cache"):                 # kv_efficiency/concurrency.py clears the cache itself
+        reset_cache(mas_llm)                      # each chain starts with an empty cache (vLLM only)
     metrics_before = read_metrics(mas_llm)
     if not cfg.get("lockstep"):
         modifier.start()
