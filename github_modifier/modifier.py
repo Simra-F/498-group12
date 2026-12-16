@@ -70,8 +70,9 @@ class Truth:
 
 
 class Modifier:
-    def __init__(self, repo, truth, level, task, llm=None, seed=0, clock=None, verify=None):
+    def __init__(self, repo, truth, level, task, llm=None, seed=0, clock=None, verify=None, tag="modifier"):
         self.repo, self.truth, self.level, self.task, self.llm = repo, truth, level, task, llm
+        self.tag = tag                      # label in the log ("modifier", or "person 2" in a crowd)
         self.reqs, self.helpers, self.contributors = list(task.requirements), list(task.helpers), list(task.contributors)
         self.verify = verify                # files -> True/False/None (None = could not run the tests)
         self.author = self.contributors[0]
@@ -121,9 +122,9 @@ class Modifier:
                 rec = getattr(self, "_" + op)()
             except Exception as e:                # a failed API call must not kill the thread
                 rec = {"op": op, "error": str(e)[:200]}
-        rec.update(op=op, author=self.author, repo_version=self.repo.version)
+        rec.update(op=op, author=self.author, repo_version=self.repo.version, actor=self.tag)
         self.log.append(rec)
-        print(f"[modifier] {rec.get('summary', rec)}")
+        print(f"[{self.tag}] {rec.get('summary', rec)}")
         return rec
 
     def _feasible(self, op):
@@ -317,6 +318,36 @@ class Modifier:
         self._commit(msg, changes, files)
         self.truth.add_symbol(h.symbol, h.fact)
         return {"path": h.path, "summary": f"commit  {msg}"}
+
+
+class Crowd:
+    """Several people changing the repository at the same time, each an independent Modifier with its own pace,
+    seed and event budget (so more people = more pressure). They share the repository and the Truth; Truth's lock
+    makes every repo write + truth update atomic, so concurrent people never corrupt the ground truth.
+    Same interface as Modifier (start / stop / step / log), so the experiment uses either one.
+    A crowd of one is exactly the single Modifier (same seed), so old results stay reproducible."""
+
+    def __init__(self, n, repo, truth, level, task, llm=None, seed=0, clock=None, verify=None):
+        self.people = [Modifier(repo, truth, level, task, llm, seed=seed if i == 0 else seed + 7919 * i,
+                                clock=clock, verify=verify, tag="modifier" if n == 1 else f"person {i + 1}")
+                       for i in range(max(1, n))]
+
+    def start(self):
+        for p in self.people:
+            p.start()
+
+    def stop(self):
+        for p in self.people:
+            p.stop()
+
+    def step(self):
+        """Lockstep: every person gets their turn before each MAS stage."""
+        for p in self.people:
+            p.step()
+
+    @property
+    def log(self) -> list:
+        return sorted((r for p in self.people for r in p.log), key=lambda r: r.get("repo_version", 0))
 
 
 class HopClock:

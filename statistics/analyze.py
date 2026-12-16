@@ -65,7 +65,8 @@ def main():
     cfg = data.get("config", {})
     task = load_task(cfg.get("task_path") or cfg.get("task") or "javascript")
     roles = list(dict.fromkeys(r for _, r in sorted({(r["hop"], r["role"]) for r in rows})))
-    print(f"{path}  task={task.name}  model={data.get('mas_model')}  chains={len(runs)}")
+    print(f"{path}  task={task.name}  model={data.get('mas_model')}  engine={cfg.get('engine', 'manual')}  "
+          f"people changing the repo={cfg.get('contributors', 1)}  lockstep={cfg.get('lockstep')}  chains={len(runs)}")
 
     chains = chain_stats(rows)
     modes = list(dict.fromkeys(r["mode"] for r in rows))
@@ -149,10 +150,31 @@ def main():
             parts = [f"{name} {count / n_chains:.0f}" for name, count in totals.most_common()]
             print(f"{m:<8} {', '.join(parts) or '-'}")
 
+    led = [r for r in rows if r["mode"] == "aware" and "p0_total" in r]
+    if led:      # mode aware: did the ledger keep the core items and keep earlier answers up to date?
+        last = max(r["hop"] for r in led)
+        lead = [r for r in led if r["hop"] == last]
+        kept = sum(r["p0_shown"] for r in lead) / max(1, sum(r["p0_total"] for r in lead))
+        n = len(lead)
+        print("\n== Ledger (mode aware)")
+        print(f"core (P0) items reaching the final stage: {100 * kept:.0f}%   items dropped per stage: "
+              f"{statistics.mean(r['ledger_dropped'] for r in led):.1f}   budget used: "
+              f"{statistics.mean(r['ledger_used'] for r in led):.0f}/{statistics.mean(r['ledger_budget'] for r in led):.0f} tok")
+        print(f"per chain: {sum(r['history_fixes'] for r in led) / n:.1f} stale names fixed in earlier answers, "
+              f"{sum(r['outdated_marked'] for r in lead) / n:.1f} outdated items marked at the final stage, "
+              f"{sum(r['p0_overflow'] for r in led) / n:.1f} core-overflow events, {sum(r['rebuilds'] for r in lead) / n:.1f} "
+              f"snapshot re-takes, {sum(r['ledger_llm_calls'] for r in led) / n:.1f} ledger LLM calls")
+        print(f"answers with the labelled sections: {100 * statistics.mean(r['labelled_sections'] for r in led):.0f}%")
+
     print("\n== The MAS's pull requests")
     fs = [x["feature"] for x in runs]
-    print(f"opened {sum(bool(f['files']) for f in fs)}/{len(fs)}, merged {sum(bool(f['merged']) for f in fs)}, "
+    print(f"opened {sum(bool(f['files']) for f in fs)}/{len(fs)}, merged {sum(bool(f['merged']) for f in fs)} "
+          f"(onto the moving main first try: {sum(bool(f.get('merged_first_try')) for f in fs)}, "
+          f"after a rebase: {sum(bool(f.get('merged')) and bool(f.get('rebased')) for f in fs)}), "
           f"tests pass {sum(f['tests_pass'] is True for f in fs)}")
+    print("Merged first try, per mode: " + ", ".join(
+        f"{m} {sum(bool(x['feature'].get('merged_first_try')) for x in runs if x['mode'] == m)}/"
+        f"{sum(1 for x in runs if x['mode'] == m)}" for m in modes))
     ci = [f["ci"] for f in fs if f.get("ci")]
     if ci:
         print(f"CI: {sum(c['first_pass'] for c in ci)}/{len(ci)} clean first time, "
@@ -161,7 +183,8 @@ def main():
     for x in runs:
         f = x["feature"]
         line = (f"{x['scenario']:<9}{x['mode']:<7}run {x['run']}: "
-                + (f"files={','.join(f['files'])} merged={f['merged']} tests={f['tests_pass']}"
+                + (f"files={','.join(f['files'])} merged={f['merged']}{' (rebased)' if f.get('rebased') else ''} "
+                   f"tests={f['tests_pass']}"
                    if f["files"] else "no files in the lead's answer (no PR)"))
         if f.get("source") == "workspace":
             line += " (from earlier subagents: the lead wrote no files)"

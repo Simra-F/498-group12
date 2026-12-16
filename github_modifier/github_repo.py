@@ -69,7 +69,9 @@ class GitHubRepo(BaseRepo):
 
     def issues(self):
         items = self._req("GET", "/issues", params={"state": "all", "per_page": 100})
-        return [{"number": i["number"], "title": i["title"], "body": clean(i.get("body")), "state": i["state"]}
+        # reason: GitHub's state_reason ("completed" / "not_planned"), so a finished issue is not treated as withdrawn
+        return [{"number": i["number"], "title": i["title"], "body": clean(i.get("body")), "state": i["state"],
+                 "reason": i.get("state_reason")}
                 for i in items if "pull_request" not in i and WATCH_MARKER not in (i.get("body") or "")]
 
     def prs(self):

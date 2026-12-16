@@ -67,6 +67,7 @@ def sim_reply(user: str, agent: str, preset: str = "small", seed: str = "") -> s
     rng = random.Random(hashlib.sha256(f"{seed}|{agent}|{user}".encode()).hexdigest())
     chance = lambda q: rng.random() < q
     task, repo, updates, prev = (_section(user, n) for n in ("TASK", "REPOSITORY", "REPOSITORY UPDATES", "PREVIOUS STAGE"))
+    prev = prev or _section(user, "EARLIER STAGES")       # mode aware hands over the earlier stages under this name
     attention = min(1.0, p["ctx_ref"] / max(1, len(user)))
     files = _file_sections(repo)
     listed = re.findall(r"^  (\S+\.\w+): (.+)$", repo, re.M)              # a V brief lists symbols by file

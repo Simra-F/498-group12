@@ -1,8 +1,16 @@
-"""Run the MAS (Agent 1) on Feature A while the modifier (Agent 2) changes the same repository in parallel,
-for every scenario x mode x run. At the end the MAS's pull request gets one CI round, is auto-merged into main
-(three-way merge against everything contributors pushed meanwhile) and the repository's tests are run on the result.
+"""Run the MAS (Agent 1) on Feature A while one or more people (the modifier, Agent 2) change the same repository
+in parallel, for every scenario x mode x run. The core question: can a multi-agent system building ONE feature keep
+up with a repository that other people keep changing?
+
+At the end the MAS's pull request gets one CI round and is auto-merged into main (three-way merge against everything
+contributors pushed meanwhile). If main moved under it and the merge conflicts, the lead gets one rebase round: it
+sees the files as they are on main NOW and re-applies the feature, like a contributor rebasing (--no-rebase turns
+this off). The repository's tests are then run on the result.
 
   python -m ctxdrift.run_experiment --task python --mas-model qwen2.5:7b --runs 3      # in-memory repo, Ollama
+  python -m ctxdrift.run_experiment --backend vllm --mas-model Qwen/Qwen2.5-7B-Instruct # vLLM server
+  python -m ctxdrift.run_experiment --engine langgraph --modes none,full,hybrid,lean2  # LangGraph default MAS
+  python -m ctxdrift.run_experiment --contributors 3                                   # three people at once
   python -m ctxdrift.run_experiment --task java --github --watch --mas-model qwen2.5:7b  # live on GitHub
   python -m ctxdrift.run_experiment --backend sim --runs 30 --lockstep                 # rough prediction, no GPU
   python -m ctxdrift.run_experiment --backend mock                                     # offline smoke run
@@ -21,10 +29,11 @@ import tempfile
 import time
 from pathlib import Path
 
-from github_modifier.modifier import HopClock, Modifier, Truth
+from github_modifier.modifier import Crowd, HopClock, Truth
 from github_modifier.scenarios import LEVELS
 from kv_efficiency.server import metrics_change, read_metrics, reset_cache, server_info, summary
 
+from .frameworks import ENGINES, FRAMEWORK_MODES, require_frameworks, run_framework_chain
 from .llm import BACKENDS, LLM
 from .pipeline import MODES, parse_files, run_chain
 from .repo import LocalRepo
@@ -92,6 +101,29 @@ def ci_retry(llm, current: dict, changes: dict, problems: list, task: Task) -> d
     return {**changes, **parse_files(text, current)}
 
 
+REBASE_PROBLEM = ("Other contributors merged changes to main while you worked, and your pull request now conflicts "
+                  "with them ({files}). Start from each file AS IT IS ON MAIN NOW (shown below), re-apply the feature "
+                  "on top of it, keep every existing function and use the names that exist on main now.")
+
+
+def merge_with_rebase(llm, repo, pr, changes, task, title, rebase=True) -> tuple:
+    """Merge the MAS's PR. If main moved under it and the merge conflicts, the lead gets ONE rebase round on the
+    current main (the realistic answer to "people kept changing the repo"), then the rebased PR is merged.
+    Returns (merged, changes, pr, info)."""
+    if repo.merge_pr(pr):
+        return True, changes, pr, {"first_try": True, "rebased": False}
+    if not rebase:
+        return False, changes, pr, {"first_try": False, "rebased": False}
+    repo.close_pr(pr)
+    now = repo.files()
+    problem = REBASE_PROBLEM.format(files=", ".join(sorted(p for p in changes if p in now)) or "new files")
+    changes = ci_retry(llm, now, changes, [problem], task)
+    pr = repo.open_pr(f"{title} (rebased)", "Rebased onto main by the multi-agent system.", changes,
+                      author="taskbox-mas", base=repo.checkpoint())
+    merged = repo.merge_pr(pr)
+    return merged, changes, pr, {"first_try": False, "rebased": True, "main": now}
+
+
 GRAPHS = Path(__file__).resolve().parent.parent / "statistics" / "graphs" / "plots.py"
 
 
@@ -129,8 +161,12 @@ def run_one(scenario, mode, run, cfg, mas_llm, mod_llm, task=None, seed_files=No
     verify = None
     if cfg.get("verify", mas_llm.backend not in ("mock", "sim")) and task.tests_available():
         verify = lambda files: run_tests(files, task)[0]
-    modifier = Modifier(repo, truth, LEVELS[scenario], task, mod_llm, seed=run, clock=clock, verify=verify)
-    watcher = Watcher(repo, task, scenario, mode, run, cfg.get("out"), github=bool(cfg.get("github"))) if cfg.get("watch") else None
+    # one or more people changing the repository while the MAS works (a crowd of one = the original modifier)
+    modifier = Crowd(cfg.get("contributors", 1), repo, truth, LEVELS[scenario], task, mod_llm, seed=run, clock=clock,
+                     verify=verify)
+    engine = cfg.get("engine", "manual")
+    watcher = (Watcher(repo, task, scenario, mode, run, cfg.get("out"), github=bool(cfg.get("github")))
+               if cfg.get("watch") and engine == "manual" else None)
     base = repo.checkpoint()                      # what the MAS's PR is written against
     if not cfg.get("keep_cache"):                 # kv_efficiency/concurrency.py clears the cache itself
         reset_cache(mas_llm)                      # each chain starts with an empty cache (vLLM only)
@@ -138,20 +174,25 @@ def run_one(scenario, mode, run, cfg, mas_llm, mod_llm, task=None, seed_files=No
     if not cfg.get("lockstep"):
         modifier.start()
     try:
-        rows, final = run_chain(mas_llm, repo, task.text, truth, task.keywords, task.focus, mode=mode, s=cfg.get("s", 0),
-                                t_max=cfg.get("t_max"), rounds=cfg.get("rounds", 2), clock=clock,
-                                lockstep=modifier if cfg.get("lockstep") else None, lookup=cfg.get("lookup", True),
-                                drift_threshold=cfg.get("drift_threshold", 0), roles=cfg.get("roles"),
-                                system=task.system_prompt, rules_file=task.rules_file, observer=watcher,
-                                poll=bool(cfg.get("github") and cfg.get("watch")),
-                                sync_every=cfg.get("sync_every", 2), max_restarts=cfg.get("max_restarts", 2))
+        common = dict(mode=mode, s=cfg.get("s", 0), t_max=cfg.get("t_max"), rounds=cfg.get("rounds", 2), clock=clock,
+                      lockstep=modifier if cfg.get("lockstep") else None, roles=cfg.get("roles"),
+                      system=task.system_prompt, rules_file=task.rules_file,
+                      poll=bool(cfg.get("github") and cfg.get("watch")), drift_threshold=cfg.get("drift_threshold", 0),
+                      behavior_check=cfg.get("behavior_check", False), label_fallback=cfg.get("label_fallback", True))
+        if engine == "manual":
+            rows, final = run_chain(mas_llm, repo, task.text, truth, task.keywords, task.focus,
+                                    lookup=cfg.get("lookup", True), observer=watcher,
+                                    sync_every=cfg.get("sync_every", 2), max_restarts=cfg.get("max_restarts", 2), **common)
+        else:
+            rows, final = run_framework_chain(engine, mas_llm, repo, task.text, truth, task.keywords, task.focus,
+                                              **common)
     finally:
         modifier.stop()
     server_metrics = metrics_change(metrics_before, read_metrics(mas_llm))   # we record metrics for this experiment
 
     # The MAS's pull request: auto-merged into main like any other contributor's
-    feature = {"files": [], "merged": None, "tests_pass": None, "stale_in_feature": [], "source": None,
-               "dropped_symbols": []}
+    feature = {"files": [], "merged": None, "merged_first_try": None, "rebased": False, "tests_pass": None,
+               "stale_in_feature": [], "source": None, "dropped_symbols": []}
     current = repo.files()
     changes = parse_files(final, current)
     feature["source"] = "lead" if changes else None
@@ -167,26 +208,32 @@ def run_one(scenario, mode, run, cfg, mas_llm, mod_llm, task=None, seed_files=No
             changes = ci_retry(mas_llm, current, changes, problems, task)
             feature["ci"]["after_retry"] = [x.splitlines()[0][:160] for x in ci_problems(current, changes, task)]
     if changes:
+        title = f"{task.feature_title} ({scenario}, mode={mode}, run {run})"
+        pr = repo.open_pr(title, "Opened by the multi-agent system.", changes, author="taskbox-mas", base=base)
+        if cfg.get("merge", True):
+            merged, changes, pr, info = merge_with_rebase(mas_llm, repo, pr, changes, task, title,
+                                                          rebase=cfg.get("rebase", True))
+            feature.update(merged=merged, merged_first_try=info["first_try"], rebased=info["rebased"])
+            if merged:
+                feature["tests_pass"] = run_tests(repo.files(), task)[0]
+            current = info.get("main", current)    # a rebased PR is compared with the main it was rebased on
+        feature["pr"] = pr
+        # describe the PR that was finally proposed (after a rebase, the rebased one)
         feature["files"] = sorted(changes)
         before = extract({p: current[p] for p in changes if p in current})
         feature["dropped_symbols"] = sorted(set(before) - set(extract(changes)))
         feature["rewrote_tests"] = sorted(p for p in changes if TEST_PATH.search(p) and p in current)
         stale = truth.snapshot()["stale"]
         feature["stale_in_feature"] = sorted(n for n in stale if mentions(n, "\n".join(changes.values())))
-        pr = repo.open_pr(f"{task.feature_title} ({scenario}, mode={mode}, run {run})",
-                          "Opened by the multi-agent system.", changes, author="taskbox-mas", base=base)
-        feature["pr"] = pr
-        if cfg.get("merge", True):
-            feature["merged"] = repo.merge_pr(pr)
-            if feature["merged"]:
-                feature["tests_pass"] = run_tests(repo.files(), task)[0]
         if watcher:
             watcher.pull_request(pr, feature["merged"], feature["tests_pass"], feature.get("ci"))
     elif watcher:
         watcher.no_pull_request()
+    people = cfg.get("contributors", 1)
     for r in rows:
-        r.update(scenario=scenario, mode=mode, run=run, task=task.name)
-    return rows, {"scenario": scenario, "mode": mode, "run": run, "task": task.name, "modifier_log": modifier.log,
+        r.update(scenario=scenario, mode=mode, run=run, task=task.name, engine=engine, contributors=people)
+    return rows, {"scenario": scenario, "mode": mode, "run": run, "task": task.name, "engine": engine,
+                  "contributors": people, "modifier_log": modifier.log,
                   "repo_events": len(repo.events), "feature": feature, "final_text": final,
                   "context_overflows": mas_llm.overflows, "server_metrics": server_metrics}
 
@@ -194,14 +241,15 @@ def run_one(scenario, mode, run, cfg, mas_llm, mod_llm, task=None, seed_files=No
 def summarize(rows, meta):
     cached = any(r.get("cached_tokens") is not None for r in rows)
     print(f"\n{'scenario':<10}{'mode':<8}{'retained':>9}{'final':>7}{'staleness':>10}{'refreshes':>10}"
-          f"{'prompt tok':>11}{'recomputed':>11}" + (f"{'cache hit':>10}" if cached else "") + f"{'merged':>8}{'tests ok':>9}")
+          f"{'prompt tok':>11}{'recomputed':>11}" + (f"{'cache hit':>10}" if cached else "")
+          + f"{'1st merge':>10}{'merged':>8}{'tests ok':>9}")
     for sc, mode in dict.fromkeys((r["scenario"], r["mode"]) for r in rows):
         rs = [r for r in rows if r["scenario"] == sc and r["mode"] == mode]
         ms = [m["feature"] for m in meta if m["scenario"] == sc and m["mode"] == mode]
         n_runs = len({r["run"] for r in rs})
         last = max(r["hop"] for r in rs)
-        pct = lambda key: (f"{100 * sum(bool(f[key]) for f in ms) / len(ms):.0f}%"
-                           if any(f[key] is not None for f in ms) else "-")
+        pct = lambda key: (f"{100 * sum(bool(f.get(key)) for f in ms) / len(ms):.0f}%"
+                           if any(f.get(key) is not None for f in ms) else "-")
         hit = ""
         if cached:
             c = sum(r.get("cached_tokens") or 0 for r in rs)
@@ -211,7 +259,8 @@ def summarize(rows, meta):
               f"{statistics.mean(r['unseen_relevant'] for r in rs):>10.2f}"
               f"{sum(r['refreshed'] for r in rs) / n_runs:>10.1f}"
               f"{sum(r['prompt_tokens'] for r in rs) / n_runs:>11.0f}{sum(r['recomputed_tokens'] for r in rs) / n_runs:>11.0f}"
-              f"{hit}{pct('merged'):>8}{pct('tests_pass'):>9}")
+              f"{hit}{pct('merged_first_try'):>10}{pct('merged'):>8}{pct('tests_pass'):>9}")
+    print("  1st merge = the PR merged onto the moving main without a rebase; merged = after at most one rebase")
     # Numbers measured by vLLM itself (only shown when /metrics could be read)
     if any(m.get("server_metrics") for m in meta):
         print(f"\n{'scenario':<10}{'mode':<8}{'TTFT (s)':>10}{'server hit':>11}")
@@ -254,7 +303,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--task", default="javascript", help=f"task name or YAML path ({', '.join(available())})")
     ap.add_argument("--scenarios", default="static,light,moderate,heavy,churn", help=f"from: {', '.join(LEVELS)}")
-    ap.add_argument("--modes", default="none,full,v,lean", help="also: drift, hybrid, lean2, restart, interval, commit")
+    ap.add_argument("--modes", default=None,
+                    help="default: none,full,v,lean (manual) or none,full,hybrid,lean2 (frameworks); also: drift, hybrid, lean2, aware, restart, interval, commit")
     ap.add_argument("--sync-every", type=int, default=2, help="interval mode: deliver V's updates every k stages")
     ap.add_argument("--max-restarts", type=int, default=2, help="restart mode: at most this many full restarts per run")
     ap.add_argument("--roles", default="default", help="default | short | long | comma list (name or name:class)")
@@ -265,6 +315,18 @@ def main(argv=None):
     ap.add_argument("--rounds", type=int, default=2, help="coder/reviewer rounds of the default pipeline")
     ap.add_argument("--lockstep", action="store_true", help="modifier acts between stages (reproducible) instead of in parallel")
     ap.add_argument("--no-lookup", action="store_true", help="V mode without the lookup tool")
+    ap.add_argument("--engine", choices=ENGINES, default="manual",
+                    help="who orchestrates the MAS: manual (pipeline.run_chain), langgraph or langchain (framework "
+                         f"defaults; modes {', '.join(FRAMEWORK_MODES)})")
+    ap.add_argument("--contributors", type=int, default=1,
+                    help="people changing the repository at the same time, each at the scenario's rate (default 1)")
+    ap.add_argument("--no-rebase", action="store_true",
+                    help="no rebase round when the MAS's PR conflicts with main (reproduces older results)")
+    ap.add_argument("--behavior-check", action="store_true",
+                    help="mode aware: when a symbol the earlier stages relied on keeps its name but its code changes, "
+                         "ask the model (one short call per symbol) whether those stages relied on the old behaviour")
+    ap.add_argument("--no-label-fallback", action="store_true",
+                    help="mode aware: never ask the model to label unsure ledger items (pure code)")
     ap.add_argument("--no-merge", action="store_true", help="open the MAS's PR but do not auto-merge it")
     ap.add_argument("--no-ci", action="store_true", help="skip the CI round (tests + deleted-symbol check, one fix-up by the lead)")
     ap.add_argument("--no-verify", action="store_true", help="let contributor commits land even if they break the tests")
@@ -281,10 +343,17 @@ def main(argv=None):
         a.github = os.getenv("GITHUB_REPO") or task.repo
         if not a.github:
             ap.error(f"{task.path} has no `repo`; pass --github OWNER/NAME")
+    if a.modes is None:
+        a.modes = "none,full,v,lean" if a.engine == "manual" else ",".join(FRAMEWORK_MODES)
     modes = [m.strip() for m in a.modes.split(",") if m.strip()]
-    bad = [m for m in modes if m not in MODES]
+    allowed = MODES if a.engine == "manual" else FRAMEWORK_MODES
+    bad = [m for m in modes if m not in allowed]
     if bad:
-        ap.error(f"unknown mode(s) {bad}; choose from {', '.join(MODES)}")
+        ap.error(f"mode(s) {bad} not available for --engine {a.engine}; choose from {', '.join(allowed)}")
+    if a.engine != "manual":
+        require_frameworks(a.engine)
+    if a.contributors < 1:
+        ap.error("--contributors must be at least 1")
     scenarios = [x.strip() for x in a.scenarios.split(",") if x.strip()]
     if [x for x in scenarios if x not in LEVELS]:
         ap.error(f"unknown scenario; choose from {', '.join(LEVELS)}")
@@ -295,7 +364,9 @@ def main(argv=None):
     cfg = {"s": a.s, "t_max": None if a.t_max < 0 else a.t_max, "rounds": a.rounds, "roles": roles, "lockstep": a.lockstep,
            "lookup": not a.no_lookup, "github": a.github, "merge": not a.no_merge, "ci": not a.no_ci,
            "verify": not a.no_verify, "drift_threshold": a.drift_threshold, "watch": a.watch, "out": str(out),
-           "sync_every": a.sync_every, "max_restarts": a.max_restarts}
+           "sync_every": a.sync_every, "max_restarts": a.max_restarts,
+           "engine": a.engine, "contributors": a.contributors, "rebase": not a.no_rebase,
+           "behavior_check": a.behavior_check, "label_fallback": not a.no_label_fallback}
     if not task.tests_available():
         print(f"Note: cannot run {task.name}'s tests here ({', '.join(task.test_requires)} missing): contributor changes are "
               f"not test-checked and PR test results will show '-'.")
@@ -308,7 +379,8 @@ def main(argv=None):
     for scenario in scenarios:
         for run in range(a.runs):
             for mode in modes:
-                print(f"\n=== {task.name} | {scenario} | {mode} | run {run}")
+                print(f"\n=== {task.name} | {a.engine} | {scenario} | {mode} | run {run}"
+                      + (f" | {a.contributors} people" if a.contributors > 1 else ""))
                 r, m = run_one(scenario, mode, run, cfg, mas_llm, mod_llm, task, seed_files)
                 rows += r
                 meta.append(m)

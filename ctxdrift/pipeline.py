@@ -35,6 +35,10 @@ Different strategies on the MAS problem (`mode`):
               divergences (new/withdrawn issues and rules, removed symbols) are sent to the NEXT subagent; only the
               final lead is re-run if it still diverges
   lean2  = lean, but only plan-class roles get the brief alone and any stage that diverges is re-run (like hybrid)
+  aware  = lean2, and every agent also sees what the EARLIER stages did, brought up to date with V before it is
+           handed on (ledger.py): the 2 most recent answers in full, older ones as priority-bucketed items (core
+           items are never shortened), stale names fixed and outdated items marked in place; notes are one line per
+           changed thing and bounded (the snapshot is re-taken once they outgrow it); the role comes last.
 
 Baselines from related practice (same V bookkeeping, different delivery policy):
   restart  = full workflow restart: when a relevant change arrives mid-task, the work so far is thrown away and the
@@ -55,8 +59,9 @@ Pull requests (source_of_truth.py): a PR is a pending proposal until merged; nam
 PR (open, rejected or superseded) are flagged by the output check, and agents are told when a PR whose names they
 used is rejected or replaced, so a withdrawn proposal is "forgotten" at the next handoff.
 
-Prompt layout (same for all modes, stable parts first so a prefix cache can reuse them):
+Prompt layout (stable parts first so a prefix cache can reuse them):
   TASK | REPOSITORY snapshot | REPOSITORY UPDATES (V only, changes only on refresh) | ROLE | PREVIOUS STAGE
+  aware: TASK | REPOSITORY | CHANGE LOG | REPOSITORY UPDATES | EARLIER STAGES | ROLE
 """
 
 # The default system prompt (the JavaScript Taskbox). Other repositories pass their own, built from the task file
@@ -83,8 +88,9 @@ FILE_BLOCK = re.compile(r"(?:^|\n)[#*`>\s-]*(?:(?:file|path|filename|updated|new
 COMMENT_BLOCK = re.compile(r"```[\w-]*\n\s*(?://|/\*|<!--|#)\s*(?:file:?\s*)?" + PATH + r"[^\n]*\n(.*?)```", re.S | re.I)
 
 
-MODES = ("none", "full", "v", "drift", "hybrid", "lean", "lean2", "restart", "interval", "commit")
-LEAN = ("lean", "lean2")
+MODES = ("none", "full", "v", "drift", "hybrid", "lean", "lean2", "aware", "restart", "interval", "commit")
+LEAN = ("lean", "lean2", "aware")
+RERUN_ANY = ("lean2", "aware")   # re-run any stage that diverges (lean: only the final one)
 
 
 def stages(rounds: int = 2) -> list:
@@ -108,7 +114,7 @@ def parse_files(text: str, existing=()) -> dict:
     return out
 
 
-BRIEF_ONLY = {"lean": ("plan", "investigate"), "lean2": ("plan",)}   # capability classes that get V's brief only
+BRIEF_ONLY = {"lean": ("plan", "investigate"), "lean2": ("plan",), "aware": ("plan",)}   # capability classes that get V's brief only
 
 
 def _fix_names(text, changes):
@@ -136,14 +142,23 @@ def _build(task, header, repo_text, updates, role, mode, lookup, prev_role, prev
     return prompt + (f"### PREVIOUS STAGE ({prev_role})\n{prev_text}\n" if prev_role else "")
 
 
+def _build_aware(task, header, repo_text, log, updates, earlier, role):
+    from .ledger import AWARE_TAIL
+    return (f"### TASK\n{task}\n\n### REPOSITORY (snapshot at {header})\n{repo_text}\n\n{log}{updates}{earlier}"
+            f"### YOUR ROLE\n{instruction(role)}{AWARE_TAIL}\n")
+
+
 def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t_max=None, rounds=2, clock=None,
               lockstep=None, lookup=True, reconcile_every=3, drift_threshold=0, roles=None, system=SYSTEM,
-              rules_file="CONTRIBUTING.md", observer=None, poll=False, sync_every=2, max_restarts=2):
+              rules_file="CONTRIBUTING.md", observer=None, poll=False, sync_every=2, max_restarts=2,
+              behavior_check=False, label_fallback=True):
     # Run every agent in order. Returns (rows, final_text): one row per agent with its scores and costs.
     #   roles: list of role names (default: the 5-role chain)
     #   system: the system prompt (Task.system_prompt)
     #   observer(event, data): live watch callback ("start", "stage", "end")
     #   poll: check the repo for outside changes (people editing on github.com) before every agent
+    #   behavior_check / label_fallback: mode aware's optional LLM checks (ledger.py): judge body-only
+    #   changes of symbols the earlier stages relied on / label unsure items
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}; choose from {MODES}")
     hop = 0
@@ -165,6 +180,11 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
     updates, context, prev_role, prev_text, prev_prompt = "", task, None, "", ""
     rows, calls_per_role = [], {}
     restarts = 0
+    aw = None
+    if mode == "aware":
+        from .ledger import Aware
+        aw = Aware(v, repo, task, keywords, focus, llm, behavior_check, label_fallback)
+    log = earlier = ""
 
     # One loop = one agent. hop is the agent's position in the chain (1, 2, 3, ...).
     while hop < len(pipeline):
@@ -195,6 +215,8 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
                 repo_text = brief0
                 if role_class(role) not in BRIEF_ONLY[mode]:
                     repo_text += "".join(f"\n\n--- {p} ---\n{snapshot_files[p]}" for p in focus if p in snapshot_files)
+            if aw:
+                repo_text, header = aw.view(role, focus), f"v{aw.v0}"
             if mode in ("v", "hybrid") + LEAN:
                 pending = v.relevant(v.diff(synced[0]), context, focus)
                 oldest = v.oldest_pending(synced[0], context, focus) if pending and t_max is not None else None
@@ -206,9 +228,14 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
                     trigger = "time"
                 if trigger:
                     synced, refreshed = (v.version, repo.version), True
-                    net = v.relevant(v.diff(v0), context, focus)    # net change since the snapshot, not raw events
+                    net = v.relevant(v.diff(aw.v0 if aw else v0), context, focus)   # net change since the snapshot
                     net += [c for c in carry if c not in net]
                     updates = render_updates(task, net, v0, v.version) if net else ""
+                    if aw:                                  # bounded notes; re-take the snapshot when they outgrow it
+                        p0, updates = aw.notes(net, focus)
+                        if aw.maybe_rebuild(updates, p0, role, focus):
+                            repo_text, header = aw.view(role, focus), f"v{aw.v0}"
+                            p0, updates = aw.notes(v.relevant(v.diff(aw.v0), context, focus), focus)
             elif mode == "interval" and hop > 1 and (hop - 1) % max(1, sync_every) == 0:
                 trigger, synced, refreshed = "interval", (v.version, repo.version), True
                 net = v.relevant(v.diff(v0), context, focus)
@@ -219,9 +246,18 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
                 updates = render_updates(task, net, v0, v.version) if net else ""
         unseen_relevant = len(v.relevant(v.diff(synced[0]), context, focus))
         unseen_events = repo.version - synced[1]
+        history_fixes = 0
+        if aw:                     # earlier stages: brought up to date with V, then this role's slice of the ledger
+            history_fixes = aw.ledger.update(v0, focus, force=hop % reconcile_every == 0)
+            log, earlier = aw.log(), aw.ledger.select(role, focus, len(repo_text))
 
         # Step 2: build the prompt and call the model.
-        prompt = _build(task, header, repo_text, updates, role, mode, lookup, prev_role, prev_text)
+        def build(updates):
+            if aw:
+                return _build_aware(task, header, repo_text, log, updates, earlier, role)
+            return _build(task, header, repo_text, updates, role, mode, lookup, prev_role, prev_text)
+
+        prompt = build(updates)
         truth_now = truth.snapshot()              # grade against what was true when the agent started
 
         use_tool = mode == "v" and lookup
@@ -239,7 +275,7 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
                 net = v.relevant(v.diff(v0), context + "\n" + text, focus)
                 net += [c for c in divergent if c not in net]
                 updates = render_updates(task, net, v0, v.version)
-                retry = _build(task, header, repo_text, updates, role, mode, lookup, prev_role, prev_text)
+                retry = build(updates)
                 recomputed += (len(retry) - _lcp(retry, prompt)) // 4
                 section_chars.update(recomputed_by_section(retry, prompt))   # the retry adds its own cost
                 text, st2 = llm.chat(system, retry, agent=role)
@@ -252,12 +288,13 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
             text = _fix_names(text, fixable)
             code_fixes = len(fixable)
             rest = [c for c in divergent if c not in fixable]
-            # lean: re-run only the lead (its output becomes the PR); lean2: re-run any stage that diverges, like hybrid
-            if rest and (mode == "lean2" or hop == len(pipeline)):
+            # lean: re-run only the lead (its output becomes the PR); lean2/aware: re-run any stage that diverges
+            if rest and (mode in RERUN_ANY or hop == len(pipeline)):
                 corrected, trigger = True, "drift"
-                net = v.relevant(v.diff(v0), context + "\n" + text, focus)
-                updates = render_updates(task, net + [c for c in carry + rest if c not in net], v0, v.version)
-                retry = _build(task, header, repo_text, updates, role, mode, lookup, prev_role, prev_text)
+                net = v.relevant(v.diff(aw.v0 if aw else v0), context + "\n" + text, focus)
+                net += [c for c in carry + rest if c not in net]
+                updates = aw.notes(net, focus)[1] if aw else render_updates(task, net, v0, v.version)
+                retry = build(updates)
                 recomputed += (len(retry) - _lcp(retry, prompt)) // 4
                 section_chars.update(recomputed_by_section(retry, prompt))   # the retry adds its own cost
                 text, st2 = llm.chat(system, retry, agent=role)
@@ -268,6 +305,12 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
                 carry += [c for c in rest if c not in carry]
                 force_next, deferred = True, len(rest)
             divergent = rest
+        extra = {}
+        if aw:                     # fill: the accepted answer joins the ledger; its LLM checks count as this stage's
+            aw.ledger.ingest(hop, role, text, focus, context_texts=(repo_text, task))
+            ls = aw.ledger.take_llm_stats()
+            st = _add_stats(st, {"prompt_tokens": ls["prompt_tokens"], "completion_tokens": ls["completion_tokens"]})
+            extra = {**aw.stats(), "history_fixes": history_fixes, "ledger_llm_calls": ls["calls"]}
         # Step 4: save the scores and costs for this agent, then pass its answer to the next one.
         if clock:
             clock.update(st["seconds"])
@@ -278,12 +321,13 @@ def run_chain(llm, repo, task, truth, keywords=(), focus=(), mode="none", s=0, t
             "unseen_relevant": unseen_relevant, "unseen_events": unseen_events,
             "refreshed": refreshed or corrected, "trigger": trigger, "update_tokens": len(updates) // 4,
             "divergence": len(divergent), "extra_calls": int(corrected), "restarts": restarts,
-            "code_fixes": code_fixes, "deferred": deferred, "handoff_tokens": len(prev_text) // 4,
+            "code_fixes": code_fixes, "deferred": deferred, 
+            "handoff_tokens": (len(earlier) if aw else len(prev_text)) // 4,
             "repo_version": repo.version, "v_version": v.version,
             "prompt_tokens": st["prompt_tokens"], "completion_tokens": st["completion_tokens"],
             "recomputed_tokens": recomputed, "cached_tokens": st.get("cached_tokens"), "role_class": role_class(role),
             "recomputed_by_section": {name: chars // 4 for name, chars in section_chars.items() if chars},
-            "tool_calls": st["tool_calls"], "seconds": round(st["seconds"], 2), "text": text,
+            "tool_calls": st["tool_calls"], "seconds": round(st["seconds"], 2), "text": text, **extra,
         })
         if observer:
             observer("stage", {**rows[-1], "updates": updates if refreshed or corrected else "",

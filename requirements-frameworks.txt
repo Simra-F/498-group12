@@ -1,0 +1,3 @@
+# Optional: only for --engine langgraph / --engine langchain (Python >= 3.10). Tested with langgraph 1.3.3, langchain 1.7.0.
+langgraph>=1.3,<2
+langchain>=1.7,<2

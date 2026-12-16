@@ -120,12 +120,12 @@ class LLM:
     def _call(self, messages, tools):
         if self.backend == "sim":
             from .sim_agent import sim_reply
-            user = messages[1]["content"]
+            user = _user_text(messages)
             text = sim_reply(user, self._agent, self.sim_preset, self.sim_seed)
             return {"role": "assistant", "content": text}, len(user) // 4, len(text) // 4, None
         if self.backend == "mock":
             time.sleep(self.mock_latency)
-            user = messages[1]["content"]
+            user = _user_text(messages)
             text = _mock_reply(user)
             return {"role": "assistant", "content": text}, len(user) // 4, len(text) // 4, None
         if self.backend == "ollama":
@@ -183,6 +183,11 @@ def cached_tokens(j: dict):
 def _section(text, name):
     m = re.search(rf"^### {name}[^\n]*\n(.*?)(?=^### |\Z)", text, re.S | re.M)
     return m.group(1) if m else ""
+
+
+def _user_text(messages) -> str:
+    """What the offline backends read: every user message (a framework may split one prompt over several)."""
+    return "\n".join(m["content"] for m in messages if m.get("role") == "user")
 
 
 def _mock_reply(user: str) -> str:

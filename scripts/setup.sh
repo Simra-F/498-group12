@@ -15,6 +15,9 @@ echo "== GPU"; nvidia-smi --query-gpu=name,memory.total --format=csv || echo "No
 
 echo "== Python packages"
 python3 -m pip install -q --user -r requirements.txt
+echo "== LangGraph / LangChain (only for --engine langgraph / langchain; needs Python >= 3.10)"
+python3 -m pip install -q --user -r requirements-frameworks.txt \
+  || echo "LangGraph/LangChain install failed: --engine manual still works."
 
 echo "== Node (optional: only for the final node --test check)"
 # Home on these servers is often a network filesystem where tar fails ("Directory renamed before its status
@@ -75,7 +78,7 @@ curl -s localhost:11434 && echo
 for m in $MODELS; do ollama pull "$m"; done
 
 echo "== Offline tests"
-python3 tests/test_smoke.py | grep -cE "^PASS" | xargs -I{} echo "{} of 19 tests passed"
+python3 tests/test_smoke.py | grep -cE "^PASS" | xargs -I{} echo "{} of 26 tests passed"
 echo
 echo "== Which sandboxes can run their tests here"
 python3 -c "

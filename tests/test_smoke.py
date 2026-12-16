@@ -11,12 +11,13 @@ from ctxdrift.llm import LLM, cached_tokens  # noqa: E402
 from ctxdrift.pipeline import _fix_names, parse_files, run_chain, stages  # noqa: E402
 from ctxdrift.repo import LocalRepo, three_way  # noqa: E402
 from ctxdrift.roles import parse_roles, role_class  # noqa: E402
-from ctxdrift.run_experiment import ci_problems, main, run_one, run_tests  # noqa: E402
+from ctxdrift.frameworks import FRAMEWORK_MODES, run_framework_chain  # noqa: E402
+from ctxdrift.run_experiment import ci_problems, main, merge_with_rebase, run_one, run_tests  # noqa: E402
 from ctxdrift.source_of_truth import SourceOfTruth  # noqa: E402
 from ctxdrift.symbols import extract, rename, renameable  # noqa: E402
 from ctxdrift.taskspec import available, load_task  # noqa: E402
 from ctxdrift.tracker import evaluate  # noqa: E402
-from github_modifier.modifier import Modifier, Truth  # noqa: E402
+from github_modifier.modifier import Crowd, Modifier, Truth  # noqa: E402
 from github_modifier.scenarios import LEVELS, Level  # noqa: E402
 
 JS = load_task("javascript")
@@ -276,6 +277,152 @@ def test_full_experiment_writes_graphs(tmp_path):
     main(["--task", "cpp", "--backend", "mock", "--runs", "1", "--scenarios", "review", "--modes", "none,lean2",
           "--roles", "short", "--out", str(tmp_path / "cpp")])
     assert next((tmp_path / "cpp").iterdir()).joinpath("results.json").exists()
+
+
+def test_crowd_of_people_changing_the_repo():
+    """Several people at once: each acts in lockstep, all share one Truth, and a crowd of one is the old modifier."""
+    def log_of(make):
+        repo = LocalRepo(SEED)
+        truth = Truth(extract(SEED), FACTS)
+        m = make(repo, truth)
+        for _ in range(4):
+            m.step()
+        return m.log, repo, truth
+
+    single, _, _ = log_of(lambda r, t: Modifier(r, t, LEVELS["heavy"], JS, seed=3))
+    one, _, _ = log_of(lambda r, t: Crowd(1, r, t, LEVELS["heavy"], JS, seed=3))
+    assert [x["summary"] for x in single] == [x["summary"] for x in one]          # backward compatible
+    three, repo, truth = log_of(lambda r, t: Crowd(3, r, t, LEVELS["heavy"], JS, seed=3))
+    assert len(three) > len(one) and {x["actor"] for x in three} <= {"person 1", "person 2", "person 3"}
+    assert len({x["actor"] for x in three}) >= 2
+    assert set(truth.current.values()) <= set(extract(repo.files())) | {h.symbol for h in JS.helpers}
+
+
+def test_conflicting_pr_is_rebased_onto_the_moving_main():
+    repo = LocalRepo(SEED)
+    base = repo.checkpoint()
+    mine = {"src/storage.js": SEED["src/storage.js"].replace("function loadTasks", "// export uses this\nfunction loadTasks")}
+    repo.commit("someone else", {"src/storage.js": SEED["src/storage.js"].replace("function loadTasks", "// theirs\nfunction loadTasks")})
+    llm = LLM(backend="mock")
+    seen = {}
+
+    def lead(system, user, agent="", **k):
+        seen["prompt"] = user
+        rebased = repo.files()["src/storage.js"].replace("// theirs\n", "// theirs\n// export uses this\n")
+        return f"src/storage.js\n```js\n{rebased}```", {"prompt_tokens": 1, "completion_tokens": 1, "tool_calls": 0, "seconds": 0}
+    llm.chat = lead
+    pr = repo.open_pr("feature", "", mine, author="taskbox-mas", base=base)
+    merged, changes, pr2, info = merge_with_rebase(llm, repo, pr, mine, JS, "feature")
+    assert merged and info == {"first_try": False, "rebased": True, "main": info["main"]}
+    assert "AS IT IS ON MAIN NOW" in seen["prompt"]
+    text = repo.files()["src/storage.js"]
+    assert "// theirs" in text and "// export uses this" in text                # nobody's work was lost
+    repo2 = LocalRepo(SEED)
+    pr = repo2.open_pr("feature", "", mine, author="taskbox-mas", base=repo2.checkpoint())
+    assert merge_with_rebase(llm, repo2, pr, mine, JS, "feature")[3] == {"first_try": True, "rebased": False}
+
+
+def test_langgraph_and_langchain_engines_match_the_manual_pipeline():
+    """The framework engines run the same roles with the same V logic: on the deterministic mock backend they must
+    score exactly like run_chain, for every mode they support. Skipped where LangGraph/LangChain are not installed."""
+    try:
+        import langgraph  # noqa: F401
+        import langchain.agents  # noqa: F401
+    except ImportError:
+        print("SKIP framework engines (pip install -r requirements-frameworks.txt)")
+        return
+    for mode in FRAMEWORK_MODES:
+        scores = {}
+        for engine in ("manual", "langgraph", "langchain"):
+            repo = LocalRepo(SEED)
+            truth = Truth(extract(SEED), FACTS)
+            crowd = Crowd(2, repo, truth, LEVELS["heavy"], JS, seed=3)
+            llm = LLM(backend="mock")
+            if engine == "manual":
+                rows, _ = run_chain(llm, repo, TASK, truth, KEYWORDS, FOCUS_FILES, mode=mode, lockstep=crowd)
+            else:
+                rows, _ = run_framework_chain(engine, llm, repo, TASK, truth, KEYWORDS, FOCUS_FILES, mode=mode,
+                                              lockstep=crowd)
+                assert all(r["engine"] == engine for r in rows)
+            assert [r["role"] for r in rows] == stages()
+            scores[engine] = [round(r["info_loss"], 6) for r in rows]
+        assert scores["langgraph"] == scores["manual"] == scores["langchain"], (mode, scores)
+
+
+def _ledger_run():
+    from ctxdrift.ledger import Ledger
+    repo = LocalRepo(SEED)
+    v = SourceOfTruth(repo, KEYWORDS)
+    led = Ledger(v, repo, TASK, KEYWORDS)
+    focus = list(FOCUS_FILES)
+    led.ingest(1, "planner", "## Plan\nRead tasks with loadTasks from src/storage.js and build CSV rows.\n"
+               "Sounds good overall.\nWe keep it client-side because the page has no server.\n"
+               "DECISIONS:\n- the button goes in BUTTONS\nFACTS:\n- loadTasks returns an array", focus)
+    led.ingest(2, "coder", "src/utils/export.js\n```js\nexport function toCsv(tasks) {\n  return tasks.map(t => t.id);\n}\n"
+               "export function downloadCsv(tasks) {\n  return toCsv(tasks);\n}\n```\nFACTS:\n- loadTasks returns an array", focus)
+    led.ingest(3, "reviewer", "Looks fine.\nFACTS:\n- toCsv is in src/utils/export.js", focus)
+    led.ingest(4, "coder", "src/utils/export.js\n```js\nexport function toCsv(tasks) {\n  return tasks.map(t => [t.id, t.title]);\n}\n```"
+               "\nFACTS:\n- toCsv now has two columns", focus)
+    return repo, v, led, focus
+
+
+def test_ledger_buckets_keep_core_items_and_drop_only_proven_repeats():
+    _, _, led, focus = _ledger_run()
+    by_text = {it.text: it for it in led.items}
+    assert by_text["the button goes in BUTTONS"].bucket == "P0"                  # labelled decision
+    assert by_text["Read tasks with loadTasks from src/storage.js and build CSV rows."].bucket == "P0"
+    assert by_text["We keep it client-side because the page has no server."].bucket == "P1"   # rationale
+    first, second = [it for it in led.items if it.text == "loadTasks returns an array"]
+    assert first.status == "duplicate" and second.also == [1]                    # repeated by stage 2: newest kept
+    old = [it for it in led.items if it.kind == "code" and it.func == "toCsv" and it.stage == 2][0]
+    assert old.status == "superseded"                                             # stage 4 rewrote toCsv
+    shown = led.select("lead", focus, 0)
+    assert "the button goes in BUTTONS" in shown and "superseded by stage 4" in shown
+    assert "toCsv now has two columns" in shown                                   # recent answers in full
+    assert led.stats["p0_shown"] == led.stats["p0_total"]                          # no core item dropped
+
+
+def test_ledger_brings_earlier_answers_up_to_date_with_v():
+    repo, v, led, focus = _ledger_run()
+    repo.commit("rename", rename(repo.files(), "loadTasks", "fetchTasks"))
+    num = repo.open_issue("Export must write JSON Lines", "Use JSON Lines instead of CSV rows.")
+    led.ingest(5, "reviewer", "Following issue #%d: switch the export to JSON Lines.\nFACTS:\n- JSON Lines export" % num, focus)
+    led.ingest(6, "coder", "Done.\nFACTS:\n- nothing new", focus)
+    repo.close_issue(num)
+    fixes = led.update(0, focus)
+    shown = led.select("lead", focus, 0)
+    assert fixes >= 1 and "fetchTasks" in shown and "loadTasks" not in shown     # stale name fixed in old items
+    assert "fetchTasks" in led.answers[1][1]                                       # ...and in the stored answers
+    assert f"[OUTDATED: issue #{num} was withdrawn" in shown                       # marked in place, not deleted
+
+
+def test_ledger_marks_signature_changes_and_asks_about_behaviour_only_when_flagged():
+    from ctxdrift.ledger import Ledger
+    repo = LocalRepo(SEED)
+    v = SourceOfTruth(repo, KEYWORDS)
+
+    class Judge:
+        calls = 0
+
+        def chat(self, system, prompt, agent=None, **kw):
+            Judge.calls += 1
+            return "YES\npluralize now returns the word without the count", {"prompt_tokens": 50, "completion_tokens": 9}
+
+    focus = list(FOCUS_FILES)
+    for flag in (False, True):
+        repo = LocalRepo(SEED)
+        v = SourceOfTruth(repo, KEYWORDS)
+        led = Ledger(v, repo, TASK, KEYWORDS, llm=Judge(), behavior_check=flag)
+        led.ingest(1, "planner", "Use pluralize from src/utils/format.js for the count label.", focus)
+        body = repo.files()["src/utils/format.js"]
+        start = body.index("function pluralize")
+        brace = body.index("{", start)
+        end = body.index("\n}", brace) + 2
+        repo.commit("pluralize: word only", {"src/utils/format.js": body[:brace + 1] + "\n  return word;\n}" + body[end:]})
+        led.update(0, focus)
+        marker = [it for it in led.items if "pluralize" in it.names][0].marker
+        assert (marker.startswith("[BEHAVIOUR CHANGED") if flag else marker == ""), (flag, marker)
+    assert Judge.calls == 1                                                       # only with the flag on
 
 
 if __name__ == "__main__":
