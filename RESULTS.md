@@ -142,7 +142,29 @@ setting. `aware@N` gives the ledger N tokens. `cut@N` is the same budget without
   47–48k in LangGraph.
 - **In manual, aware still costs more than lean2 at 11 stages** (55k vs 36k prompt) with no accuracy gain.
 
-## 3. KV-cache baseline (iCRN A100 20 GB slice, vLLM, Qwen2.5-7B, 45 chains)
+## 3. Languages (iCRN, Qwen2.5-7B-Instruct, 2026-12-17, `runs/languages/`)
+
+Setup: `scripts/run_languages.sh`. Manual engine, mode lean2, `--lockstep`, s = 0, 1 person, moderate/heavy/churn,
+5 runs per scenario (n = 15 per language). The same Taskbox app and export task in each language.
+
+| language | retained | final | stale | prompt | recomputed | cache hit | 1st merge | merged | tests |
+|---|---|---|---|---|---|---|---|---|---|
+| **JavaScript** | **0.977 ± 0.009** | **0.973 ± 0.015** | 0 | 20.8k | 7.9k | 75% | 53% | 100% | not measured |
+| Python | 0.945 ± 0.008 | 0.963 ± 0.020 | 0 | 18.3k | 7.8k | 67% | 33% | 100% | 27% |
+| Java | 0.928 ± 0.006 | 0.827 ± 0.038 | 0 | 21.6k | 8.8k | 73% | 47% | 100% | not measured |
+| C++ | 0.924 ± 0.012 | 0.836 ± 0.045 | 0 | 20.1k | 9.1k | 63% | 47% | 100% | 0% |
+
+- **lean2 keeps every language up to date:** no stale names in any output, and every PR merged (after at most one
+  rebase).
+- **Retention is highest in JavaScript and Python and about 0.05 lower in Java and C++,** where the lead's final
+  score drops to about 0.83. This matches what V can see: C++ symbols are tracked only from header declarations, and
+  Java code is more verbose. The 7B model is also likely weaker in these languages.
+- **Cost is similar across languages** (18–22k prompt, 8–9k recomputed).
+- **No `none` baseline was run here,** so there is no gain column; the JavaScript keep-up runs give the paired gain.
+- **Tests:** Node.js and the JDK were missing on iCRN, so JavaScript and Java show 0% in the raw output but were not
+  measured. Python passed 27%; C++ passed 0%.
+
+## 4. KV-cache baseline (iCRN A100 20 GB slice, vLLM, Qwen2.5-7B, 45 chains)
 
 The prefix cache was cleared before each chain. Cache hits are as reported by vLLM. The run used earlier modes.
 
@@ -205,7 +227,7 @@ Per language (1 person, simulated):
 `none` sees about 12–13 stale reads per chain in every language. KV peak context is only 3–4% smaller than lean2's.
 The language runs (`scripts/run_languages.sh`) will measure retention for real.
 
-## 4. Earlier runs (Ollama, then vLLM on a rented A40; earlier modes)
+## 5. Earlier runs (Ollama, then vLLM on a rented A40; earlier modes)
 
 Final (lead) retained, mean over 9 chains, with the paired gain over `none` (`*` = more than 2 standard errors).
 
