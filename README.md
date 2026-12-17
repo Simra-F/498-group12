@@ -12,7 +12,7 @@ and saves it as a versioned set of facts. Around each agent, V does three things
    else that doesn't match makes the stage run again once.
 3. **Every 3 stages:** V re-reads the whole repository in case it missed something.
 
-Results are in [RESULTS.md](RESULTS.md), and how outputs are scored is in [SCORE_CALCULATION.md](SCORE_CALCULATION.md).
+Results, and how outputs are scored, are in [RESULTS.md](RESULTS.md).
 
 ## Modes
 

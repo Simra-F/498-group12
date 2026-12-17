@@ -6,7 +6,7 @@ feature, and every agent's output is scored.
 | file / folder | what it does |
 |---|---|
 | `run_experiment.py` | the experiment command: runs every scenario × run × mode, then CI, merge and `results.json` + graphs |
-| `scoring.py` | grades each agent output against the ground truth when that agent started ([SCORE_CALCULATION.md](../SCORE_CALCULATION.md)) |
+| `scoring.py` | grades each agent output against the ground truth when that agent started (explained in [RESULTS.md](../RESULTS.md)) |
 | [`sync/`](sync/) | V and what it does around each agent |
 | [`agents/`](agents/) | the multi-agent system: roles, model client, manual pipeline, LangGraph/LangChain |
 | [`repository/`](repository/) | the repository, its symbols in each language, and task files |

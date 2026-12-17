@@ -15,4 +15,4 @@ python3 -m analysis.compare runs/keepup/*/* --csv keepup.csv          # many run
 python3 -m analysis.plots runs/<timestamp>                            # redraw the graphs
 ```
 
-How each number is calculated is in [SCORE_CALCULATION.md](../SCORE_CALCULATION.md).
+How each number is calculated is in [RESULTS.md](../RESULTS.md) and [`ctxdrift/scoring.py`](../ctxdrift/scoring.py).
