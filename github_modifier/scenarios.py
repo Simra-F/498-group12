@@ -1,19 +1,17 @@
-"""Testing scenarios: how hard the modifier hits the repository while the MAS works.
-rate    = expected repository events per MAS stage (the modifier runs in parallel; its wait times are scaled to
-          the measured duration of a MAS stage so a scenario means the same thing on a fast or slow machine)
-weights = mix of operations
-  rename      commit: rename a public symbol (function / constant) everywhere, in any language (breaking)
-  cosmetic    commit: a harmless edit from the task file's `cosmetic` list, e.g. the README tagline or the
-              JavaScript site's title / colour (visible on GitHub, NOT breaking)
-  issue       open an issue that changes a requirement of the feature
-  close_issue close a requirement issue (the requirement is withdrawn)
-  revert      commit: revert an earlier rename (the old name becomes correct again)
-  pr_open     open a PR proposing a rename (not on main: the proposed name is NOT real yet)
-  pr_merge    merge an open PR (or close it on conflict)
-  pr_reject   close an open PR without merging (the proposed name is retracted)
-  pr_supersede open a new PR that replaces an open one ("Supersedes #n"), then close the old one
-  add_helper  commit: a contributor adds a shared helper module (some come with a new rule new code must follow)
-Every change is made by a randomly chosen contributor persona, like a real open-source project.
+"""Scenarios: how hard the repository changes while the MAS works.
+
+rate    expected events per MAS stage (wait times scale with the measured stage duration)
+weights mix of operations:
+  rename       rename a public symbol everywhere (breaking)
+  cosmetic     harmless edit from the task file (title, tagline, colour)
+  issue        open an issue that changes a requirement
+  close_issue  withdraw a requirement
+  revert       undo an earlier rename
+  pr_open      open a PR proposing a rename (not on main yet)
+  pr_merge     merge an open PR (closed on conflict)
+  pr_reject    close an open PR unmerged
+  add_helper   add a shared helper module, sometimes with a new rule
+  behavior     change what a function does, keeping its name
 """
 from __future__ import annotations
 from dataclasses import dataclass, field
@@ -41,7 +39,7 @@ LEVELS = {
     "churn": Level("churn", 1.0, {"rename": 0.2, "revert": 0.25, "issue": 0.15, "close_issue": 0.2,
                                   "pr_open": 0.1, "pr_reject": 0.1}, 12,
                    "state reconciliation stress: reverts, withdrawn issues, rejected PRs"),
-    "review": Level("review", 1.0, {"pr_open": 0.3, "pr_merge": 0.15, "pr_reject": 0.1, "pr_supersede": 0.15,
-                                    "rename": 0.15, "issue": 0.1, "close_issue": 0.05}, 12,
-                    "PR lifecycle: proposals that stay pending, merge, get rejected or are superseded by another PR"),
+    "stress": Level("stress", 1.2, {"rename": 0.25, "behavior": 0.2, "issue": 0.15, "close_issue": 0.1,
+                                    "revert": 0.05, "pr_open": 0.1, "pr_reject": 0.05, "add_helper": 0.1}, 16,
+                    "ledger stress test: many changes of every kind, incl. behaviour changes that keep the name"),
 }
