@@ -1,17 +1,16 @@
-"""Run the modifier on its own against a real GitHub repo and watch the site change.
+"""Run the modifier alone against a real GitHub repository.
 
-  python -m github_modifier --task python --level heavy --minutes 5 --reset --model qwen2.5:7b
-  (repo: --repo, else $GITHUB_REPO, else the task file's `repo`)
+  python3 -m github_modifier --task python --level heavy --minutes 5 --reset --model Qwen/Qwen2.5-7B-Instruct
 """
 from __future__ import annotations
 import argparse
 import os
 import time
 
-from ctxdrift.llm import BACKENDS, LLM
+from ctxdrift.agents.llm import BACKENDS, LLM
 from ctxdrift.run_experiment import run_tests
-from ctxdrift.symbols import extract
-from ctxdrift.taskspec import available, load_task
+from ctxdrift.repository.symbols import extract
+from ctxdrift.repository.taskspec import available, load_task
 
 from .github_repo import GitHubRepo
 from .modifier import HopClock, Modifier, Truth
@@ -26,9 +25,9 @@ def main(argv=None):
     ap.add_argument("--minutes", type=float, default=5)
     ap.add_argument("--interval", type=float, default=20, help="seconds that count as one 'stage' for the level's rate")
     ap.add_argument("--reset", action="store_true", help="restore the seed files on main first")
-    ap.add_argument("--backend", choices=BACKENDS)
-    ap.add_argument("--model", help="e.g. qwen2.5:7b (required for ollama / vllm / llamacpp)")
-    ap.add_argument("--base-url")
+    ap.add_argument("--backend", choices=BACKENDS, default="vllm")
+    ap.add_argument("--model", help="served model name; without it the modifier uses rule-based choices")
+    ap.add_argument("--base-url", default="http://localhost:8000/v1")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args(argv)
 
@@ -42,7 +41,7 @@ def main(argv=None):
     level.max_events = 10_000
     verify = (lambda f: run_tests(f, task)[0]) if task.tests_available() else None
     m = Modifier(repo, Truth(extract(files), task.facts), level, task,
-                 LLM(a.model, a.backend, a.base_url, max_tokens=300), a.seed, HopClock(a.interval), verify=verify)
+                 LLM(a.model, a.backend if (a.model or os.getenv("MODEL")) else "mock", a.base_url, max_tokens=300), a.seed, HopClock(a.interval), verify=verify)
     print(f"Modifying {repo.url} ({a.level}) for {a.minutes} min." + (f" Site: {repo.pages_url}" if task.language == "javascript" else ""))
     m.start()
     try:

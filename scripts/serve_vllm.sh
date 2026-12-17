@@ -22,9 +22,6 @@ fi
 if curl -s "localhost:$PORT/v1/models" >/dev/null; then
   echo "A server is already running on port $PORT:"; curl -s "localhost:$PORT/v1/models"; echo; exit 0
 fi
-if pgrep -x ollama >/dev/null; then
-  echo "Ollama is running and holds GPU memory. Stop it first:  pkill -x ollama"; exit 1
-fi
 nohup "$VENV/bin/vllm" serve "$MODEL" --port "$PORT" --max-model-len "$MAX_LEN" --gpu-memory-utilization "$GPU_UTIL" \
   --max-num-seqs "$MAX_SEQS" --enable-prefix-caching --enable-prompt-tokens-details --seed 0 > "$HOME/vllm.log" 2>&1 &
 PID=$!                               # watch the process we started (pgrep can miss it before it is renamed)

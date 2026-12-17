@@ -95,4 +95,23 @@ helpers:
           module.exports = { toCsvRow };
         }
 
+# Changes to what a function does that keep its name and signature (scenario "stress" only). The existing tests
+# still pass after each one; the patterns do not depend on the function names, so they still apply after renames.
+behaviors:
+  - file: src/storage.js
+    symbol: loadTasks
+    pattern: 'JSON\.parse\(raw\) : \[\]'
+    replacement: 'JSON.parse(raw).filter((t) => !t.archived) : []'
+    description: "fix: loadTasks no longer returns archived tasks"
+  - file: src/storage.js
+    symbol: saveTasks
+    pattern: 'JSON\.stringify\(tasks\)\)'
+    replacement: 'JSON.stringify(tasks.filter((t) => String(t.title).trim())))'
+    description: "fix: saveTasks drops tasks with an empty title"
+  - file: src/storage.js
+    symbol: addTask
+    pattern: 'createdAt: Date\.now\(\)'
+    replacement: 'createdAt: new Date().toISOString()'
+    description: "refactor: addTask stores createdAt as an ISO date string"
+
 contributors: [alice-dev, bkumar, chen-oss, dana-maint, eli-contrib, deps-bot]

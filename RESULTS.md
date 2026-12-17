@@ -1,203 +1,255 @@
-# Tested results (iCRN)
+# Results
 
-## Model: qwen2.5:7b
+All runs use Qwen2.5 (open weights), the JavaScript task unless stated, the moderate/heavy/churn scenarios, and
+`--lockstep` (people act between agent stages, so every mode faces the same changes). Scores are defined in
+`SCORE_CALCULATION.md`. Raw run folders are git-ignored (`runs/`).
 
-```
-runs/20261117-040235/results.json  model=qwen2.5:7b  chains=45
+Modes named below that are no longer in the code (`v`, `hybrid`, `lean`) were earlier V variants; they can be
+recovered from commit `218f269`.
 
-== Per scenario (mean over runs)
-scenario  mode      n  retained   final  stale   prompt  recomp  merged  tests
-moderate  none      3     0.825   0.657   0.71    28369    7863    3/3    2/3 
-moderate  full      3     0.921   0.819   0.00    27787   13704    2/3    0/2 
-moderate  hybrid    3     0.952   0.933   0.00    29093    8263    3/3    0/3 
-moderate  lean      3     0.943   1.000   0.00    19448    8299    1/3    0/1 
-moderate  lean2     3     0.973   0.944   0.00    19782    7165    1/3    0/1 
-heavy     none      3     0.848   0.548   1.14    28177    7792    2/3    0/2 
-heavy     full      3     0.837   0.594   0.00    28056   19002    2/3    0/2 
-heavy     hybrid    3     0.905   0.921   0.00    35154   10037    1/3    0/1 
-heavy     lean      3     0.927   0.889   0.00    19530    8644    2/3    1/2 
-heavy     lean2     3     0.919   0.952   0.00    20606    8175    1/3    0/1 
-churn     none      3     0.795   0.674   0.81    28914    8371    2/3    0/2 
-churn     full      3     0.841   0.633   0.00    27934   13857    2/3    0/2 
-churn     hybrid    3     0.921   0.944   0.00    30771    8964    2/3    0/2 
-churn     lean      3     0.905   0.867   0.00    18582    7632    2/3    1/2 
-churn     lean2     3     0.943   1.000   0.00    20906    8248    2/3    1/2 
+## 1. Keep-up experiments (iCRN, Qwen2.5-7B-Instruct on vLLM, 2026-12-16)
 
-== Overall across moderate, heavy, churn (mean +- standard error over chains)
-mode      n        retained    final (lead)  stale   prompt  recomp  calls
-none      9     0.823 +-0.036     0.626 +-0.058   0.89    28487    8009    7.0
-full      9     0.866 +-0.026     0.682 +-0.080   0.00    27926   15521    7.0
-hybrid    9     0.926 +-0.023     0.933 +-0.034   0.00    31673    9088    7.6
-lean      9     0.925 +-0.012     0.919 +-0.047   0.00    19187    8192    7.0
-lean2     9     0.945 +-0.009     0.966 +-0.023   0.00    20431    7862    7.0
+### Manual chain, 1 person (`baselines`, `engines/manual`)
 
-== Paired against the regular system (same scenario and run, so the same modifier changes)
-mode      n     retained diff        final diff  wins/ties/losses
-full      9    +0.044  +-0.037    +0.056  +-0.057             5/1/3
-hybrid    9    +0.104* +-0.037    +0.307* +-0.062             7/1/1
-lean      9    +0.102* +-0.043    +0.292* +-0.092             7/0/2
-lean2     9    +0.122* +-0.036    +0.339* +-0.064             7/1/1
-   * = difference larger than 2 standard errors (paired)
+| mode | retained | final | prompt | recomputed |
+|---|---|---|---|---|
+| **lean2** | **0.96–0.995** | **1.00** | **~20k** | **~7k** |
+| hybrid | 0.929 | 0.924 | 31k | – |
+| commit | 0.921 | 0.925 | 29.5k | 8.9k |
+| lean | 0.897 | 0.906 | 18.7k | 7.5k |
+| interval | 0.893 | 0.933 | 28.8k | 8.0k |
+| aware | 0.885 | 0.91–0.93 | 28.6–29.5k | 14k |
+| full | 0.82–0.84 | 0.68–0.77 | 27.7k | 18.8k |
+| restart | 0.787 | 0.547 | 42.8k | 14.4k |
+| none | 0.76 | 0.59 | 27.6k | 7.1k |
 
-== Retained per subagent (changing scenarios)
-mode         planner  researcher       coder    reviewer        lead
-none           0.867       0.811       0.878       0.849       0.626
-full           0.889       0.870       0.882       0.930       0.682
-hybrid         0.867       0.822       0.953       0.977       0.933
-lean           0.867       0.778       0.965       0.991       0.919
-lean2          0.800       0.864       1.000       0.992       0.966
+Ranges cover the two manual runs, which varied.
 
-== Most-dropped facts (share of subagent outputs missing them) and stale names mentioned
-none     dropped: export_format 17%, button_label 16%, reads_via_storage 16%, has_test 14%
-         stale: BUTTONS x5, nextTheme x1, handleAdd x1
-full     dropped: export_format 16%, has_test 14%, registers_button 14%, uses_download_helper 11%
-         stale: TASKBOX_BUTTONS x3, nextTheme x1
-hybrid   dropped: reads_via_storage 21%, has_test 10%, export_format 3%, registers_button 3%
-         stale: newNextTheme x3
-lean     dropped: has_test 17%, export_format 10%, uses_download_helper 5%, registers_button 3%
-         stale: newNextTheme x1
-lean2    dropped: has_test 14%, reads_via_storage 5%, registers_button 3%, export_format 3%
-         stale: handleAdd x1
-```
+- **lean2 is the most accurate and the cheapest in a hand-written chain.**
+- **Manual runs vary between repeats** (lean2 scored 0.995 in one and 0.959 in the other), so ranges are reported.
+- **aware lands in the middle:** it roughly ties lean and interval and beats full, restart and none, but uses about
+  45% more prompt and twice the recomputation of lean2. Its earlier-stages block adds about 9k tokens of older
+  material and changes at every handoff, which breaks the cache for everything after it.
+- **aware's gap opens at the first two stages, before the ledger does any work.**
 
-## Model: qwen2.5:14b
+  | retained per agent | planner | researcher | coder | reviewer | lead |
+  |---|---|---|---|---|---|
+  | lean2 | 1.000 | 0.967 | 1.000 | 1.000 | 1.000 |
+  | aware | 0.733 | 0.739 | 0.972 | 0.944 | 0.906 |
 
-```
-runs/20261117-065537/results.json  model=qwen2.5:14b  chains=45
+  aware's five-section answer format is the likely cause: its most-dropped fact is `has_test` at 31%, against 0%
+  for lean2.
+- **aware's extra prompt is not the ledger itself, which uses about 400 tokens.** It comes from passing the 2 most
+  recent answers in full, where lean2 passes 1.
 
-== Per scenario (mean over runs)
-scenario  mode      n  retained   final  stale   prompt  recomp  merged  tests
-moderate  none      3     0.782   0.656   1.33    27875    7423    2/3    1/2 
-moderate  full      3     0.821   0.786   0.00    27833   13462    1/3    0/1 
-moderate  hybrid    3     0.916   1.000   0.00    33165    9835    0/3    0/0 
-moderate  lean      3     0.865   0.833   0.00    18271    7294    1/3    1/1 
-moderate  lean2     3     0.875   1.000   0.00    19145    6575    1/3    0/1 
-heavy     none      3     0.670   0.226   1.90    27901    7452    1/3    1/1 
-heavy     full      3     0.800   0.670   0.00    27863   20485    0/3    0/0 
-heavy     hybrid    3     0.873   0.974   0.00    34379    9870    1/3    0/1 
-heavy     lean      3     0.835   0.833   0.00    18274    7311    0/3    0/0 
-heavy     lean2     3     0.857   1.000   0.00    19332    6887    1/3    0/1 
-churn     none      3     0.734   0.556   0.86    28888    8333    1/3    1/1 
-churn     full      3     0.919   0.833   0.00    27384   17002    1/3    0/1 
-churn     hybrid    3     0.895   0.867   0.00    31001    9183    1/3    1/1 
-churn     lean      3     0.867   1.000   0.00    17830    7042    1/3    0/1 
-churn     lean2     3     0.895   1.000   0.00    19991    7604    0/3    0/0 
+### LangGraph and LangChain (`engines`)
 
-== Overall across moderate, heavy, churn (mean +- standard error over chains)
-mode      n        retained    final (lead)  stale   prompt  recomp  calls
-none      9     0.729 +-0.049     0.479 +-0.113   1.37    28221    7736    7.0
-full      9     0.847 +-0.023     0.763 +-0.071   0.00    27694   16983    7.0
-hybrid    9     0.895 +-0.011     0.947 +-0.044   0.00    32849    9630    7.7
-lean      9     0.855 +-0.017     0.889 +-0.073   0.00    18125    7216    7.0
-lean2     9     0.876 +-0.008     1.000 +-0.000   0.00    19489    7022    7.0
+| | lean2 | **aware** |
+|---|---|---|
+| retained | 0.904 | **0.924** |
+| final | 0.661 | **0.972** |
+| PR merged | 50% | **100%** |
+| prompt | 29.2k | 28.0k |
+| recomputed | 28.4k | **13.3k** |
 
-== Paired against the regular system (same scenario and run, so the same modifier changes)
-mode      n     retained diff        final diff  wins/ties/losses
-full      9    +0.118* +-0.056    +0.284* +-0.123             6/1/2
-hybrid    9    +0.166* +-0.046    +0.468* +-0.143             8/0/1
-lean      9    +0.127* +-0.051    +0.410* +-0.138             7/0/2
-lean2     9    +0.147* +-0.053    +0.521* +-0.113             8/0/1
-   * = difference larger than 2 standard errors (paired)
+- **In the frameworks, aware replaces the growing shared history instead of adding to it.** That raises
+  correctness and halves recomputation.
+- **lean2's lead returned no files in 3 of 6 chains,** which explains its 50% merge rate.
+- **LangGraph and LangChain gave identical numbers,** and repeat runs were identical too. Count this as 6 samples,
+  not 12.
+- **full and hybrid barely help in the frameworks;** hybrid's gain is not significant.
 
-== Retained per subagent (changing scenarios)
-mode         planner  researcher       coder    reviewer        lead
-none           0.667       0.819       0.820       0.748       0.479
-full           0.600       0.692       0.972       0.964       0.763
-hybrid         0.644       0.822       0.966       0.958       0.947
-lean           0.644       0.517       0.969       1.000       0.889
-lean2          0.667       0.508       1.000       0.978       1.000
+### V in every engine (`engines`, earlier run, 1 person, 2 runs per scenario, n = 6)
 
-== Most-dropped facts (share of subagent outputs missing them) and stale names mentioned
-none     dropped: reads_via_storage 30%, button_label 27%, has_test 24%, export_format 24%
-         stale: BUTTONS x9, loadTasks x3, nextTheme x2
-full     dropped: reads_via_storage 29%, has_test 24%, uses_download_helper 14%, registers_button 6%
-         stale: createTask x2
-hybrid   dropped: reads_via_storage 22%, has_test 19%, export_format 3%, uses_download_helper 3%
-         stale: createTask x4
-lean     dropped: reads_via_storage 30%, has_test 29%, export_format 8%, uses_download_helper 3%
-         stale: none
-lean2    dropped: has_test 29%, reads_via_storage 21%, export_format 13%, registers_button 2%
-         stale: none
-```
+| engine | lean2 retained | gain vs none | final | recomputed |
+|---|---|---|---|---|
+| **manual** | **0.948 ± 0.005** | **+0.179\*** | **1.000** | **6.9k** |
+| LangGraph | 0.904 ± 0.024 | +0.113\* | 0.661 | 28–40k |
+| LangChain | 0.904 ± 0.024 | +0.112\* | 0.661 | 28–40k |
 
+- **V's gain over none is significant in all three engines,** and staleness drops from about 1.55 to 0 in every V
+  mode.
+- **Manual lean2 was best on every measure:** prompt 19.7k, recompute 6.9k, tests 50%.
+- **The framework defaults recompute 4–5× more** (about 28–40k against 7–19k for manual). Every agent receives the
+  whole message history and the role comes first as the system prompt, so the shared prefix breaks immediately.
+- **hybrid in the frameworks gained only +0.035 (not significant), with final 0.478,** the same as none. It adds the
+  full snapshot and notes on top of the whole history (45–46k prompt tokens).
+- **Framework lean2 merged 50% and passed 0% of tests;** with 2 runs, PR and test numbers are noisy.
 
-# Rerun with all eight modes (Runpod A40, 2026-11-30)
+### Looser staleness bound, s = 3 (`bounds`)
 
-iCRN was down, so both models were rerun on a rented NVIDIA A40 with `STEPS="1 4" bash scripts/cloudlab_run.sh`: JavaScript task, moderate/heavy/churn, 3 runs each, s = 0, now including the restart, interval and commit baselines. Raw folders (git-ignored): `runs/20261130-181058` (7B) and `runs/20261130-192424` (14B).
+| retained, s = 0 → s = 3 | lean2 | aware |
+|---|---|---|
+| manual | 0.977 → 0.927 (−0.050) | 0.886 → 0.873 (−0.013) |
+| LangGraph | 0.904 → 0.835 (−0.069) | 0.924 → 0.877 (−0.047) |
 
-Mean final (lead) retained over the 9 runs per mode, paired against `none` on the same change sequence (* = gain larger than 2 standard errors):
+| final, s = 0 → s = 3 | lean2 | aware |
+|---|---|---|
+| manual | 1.00 → 0.94 | ~0.92 → 0.91 |
+| LangGraph | 0.66 → 0.64 | 0.97 → 0.91 |
 
-| mode | 7B final | 7B vs none (W/T/L) | 7B prompt | 7B recomp | 14B final | 14B vs none (W/T/L) | 14B prompt | 14B recomp |
-|---|---|---|---|---|---|---|---|---|
-| none | 0.73 | – | 28.6k | 8.1k | 0.60 | – | 28.8k | 8.3k |
-| full | 0.83 | +0.11 (5/3/1) | 28.2k | 13.8k | 0.87 | +0.27* (6/1/2) | 28.7k | 16.3k |
-| hybrid | 0.93 | +0.21* (7/2/0) | 30.0k | 8.3k | 0.96 | +0.36* (8/0/1) | 31.8k | 9.3k |
-| lean | 0.96 | +0.23* (7/2/0) | 18.4k | 7.5k | 0.98 | +0.38* (8/0/1) | 17.4k | 6.6k |
-| lean2 | 0.92 | +0.20* (7/2/0) | 20.0k | 7.4k | 0.80 | +0.20 (6/1/2) | 19.3k | 6.9k |
-| restart | 0.84 | +0.12* (5/3/1) | 35.6k | 10.4k | 0.78 | +0.18* (7/1/1) | 42.9k | 13.3k |
-| interval | 0.96 | +0.23* (7/1/1) | 28.1k | 7.6k | 0.92 | +0.32* (8/0/1) | 29.0k | 8.4k |
-| commit | 0.92 | +0.19* (8/0/1) | 29.0k | 8.4k | 0.93 | +0.33* (8/1/0) | 29.3k | 8.6k |
+aware loses less when agents may run ahead on stale information. LangGraph aware at s = 3 still beats lean2 at
+s = 0 on the final score. With n = 6 this is suggestive, not proven.
 
-Note: lean2 dropped from 0.97 / 1.00 in the iCRN run to 0.92 / 0.80 here, and on 14B none of its 9 runs produced a PR at all (the lead committed no files), which needs a look.
+Summary of the keep-up runs:
+1. **Manual, synchronised:** lean2 is best and cheapest.
+2. **Frameworks:** aware is best on accuracy, merge rate and recomputation.
+3. **Agents running ahead (s = 3):** aware loses the least everywhere.
 
-## Per-scenario tables from the run logs
+### The ledger (mode aware)
 
-### qwen2.5:7b
+| | manual | LangGraph |
+|---|---|---|
+| core (P0) items reaching the final stage | 100% | 100% |
+| items dropped per stage | 0 | 0 |
+| stale names fixed in earlier answers, per chain | 2.8 | 3.2 |
+| outdated items marked at the final stage | 1.3 | 1.0 |
+| ledger LLM calls | 0 | 0 |
+| budget used | 393 of 1,753 tokens | 362 of 1,753 tokens |
 
-```
-scenario  mode     retained  final staleness refreshes prompt tok recomputed  merged tests ok
-moderate  none         0.81   0.70      1.05       0.0      28050       7650    100%       0%
-moderate  full         0.94   0.93      0.00       0.0      28385      11336    100%     100%
-moderate  hybrid       0.94   0.87      0.00       0.3      28360       7630    100%      67%
-moderate  lean         0.94   0.87      0.00       0.7      19228       8078     67%       0%
-moderate  lean2        0.93   0.87      0.00       0.7      20235       7469    100%      33%
-moderate  restart      0.96   0.93      0.00       0.3      30159       8566    100%       0%
-moderate  interval     0.96   1.00      0.00       3.0      28383       7847    100%       0%
-moderate  commit       0.93   1.00      0.00       1.0      28598       8012    100%      33%
-heavy     none         0.88   0.77      0.67       0.0      28649       8255     67%      33%
-heavy     full         0.86   0.71      0.00       0.0      28226      16648     33%       0%
-heavy     hybrid       0.94   1.00      0.00       1.7      31230       8502     67%      33%
-heavy     lean         0.93   1.00      0.00       2.0      18037       7280     67%       0%
-heavy     lean2        0.88   0.89      0.00       2.0      19841       7511     33%      33%
-heavy     restart      0.83   0.82      0.71       0.7      31236       9534     33%       0%
-heavy     interval     0.92   0.88      0.24       3.0      28122       7613     67%       0%
-heavy     commit       0.94   0.94      0.00       2.3      28760       8275     33%       0%
-churn     none         0.85   0.71      0.62       0.0      29035       8513     67%       0%
-churn     full         0.92   0.86      0.00       0.0      27877      13336     67%       0%
-churn     hybrid       0.95   0.93      0.00       1.7      30450       8669     67%       0%
-churn     lean         0.90   1.00      0.00       1.0      18073       7104     67%      33%
-churn     lean2        0.96   1.00      0.00       1.3      19840       7321     67%       0%
-churn     restart      0.84   0.77      0.46       1.3      45390      13154     67%       0%
-churn     interval     0.90   1.00      0.05       3.0      27836       7410     67%       0%
-churn     commit       0.88   0.81      0.00       2.0      29762       8947     67%      67%
-```
+In these 7-stage chains the budget was never under pressure, so section 2 tests that case.
 
-### qwen2.5:14b
+The tests column was not measured: Node.js was missing on iCRN. `python3 -m analysis.analyze <run> --tests` can
+re-run the tests on the saved outputs.
 
-```
-scenario  mode     retained  final staleness refreshes prompt tok recomputed  merged tests ok
-moderate  none         0.79   0.47      0.81       0.0      28661       8174     67%      67%
-moderate  full         0.91   1.00      0.00       0.0      28890      14368     67%      33%
-moderate  hybrid       0.95   1.00      0.00       1.3      31185       9138     33%      33%
-moderate  lean         0.86   1.00      0.00       1.0      17772       6745       -        -
-moderate  lean2        0.89   0.84      0.00       1.0      19215       6676       -        -
-moderate  restart      0.83   0.81      0.14       1.3      36745      12584     33%       0%
-moderate  interval     0.93   0.93      0.10       3.0      28184       7690     33%      33%
-moderate  commit       0.93   1.00      0.00       2.3      29556       8859      0%        -
-heavy     none         0.81   0.64      0.90       0.0      28383       7884     33%      33%
-heavy     full         0.79   0.84      0.00       0.0      28957      18539      0%        -
-heavy     hybrid       0.90   1.00      0.00       2.0      32907       9853      0%        -
-heavy     lean         0.86   1.00      0.00       1.7      17805       6980     33%      33%
-heavy     lean2        0.88   0.76      0.00       2.3      19636       7303       -        -
-heavy     restart      0.80   0.70      0.40       2.0      54959      15811      0%        -
-heavy     interval     0.85   0.97      0.29       3.0      30056       9203       -        -
-heavy     commit       0.83   0.79      0.00       3.3      29225       8698       -        -
-churn     none         0.79   0.69      0.67       0.0      29238       8708     67%      33%
-churn     full         0.91   0.76      0.00       0.0      28274      15854     33%      33%
-churn     hybrid       0.90   0.87      0.00       1.0      31243       9019     33%       0%
-churn     lean         0.86   0.93      0.00       1.3      16690       5998     33%      33%
-churn     lean2        0.85   0.80      0.00       1.0      19019       6665       -        -
-churn     restart      0.83   0.81      0.21       1.0      36857      11643     67%      33%
-churn     interval     0.90   0.87      0.00       3.0      28770       8270     67%      67%
-churn     commit       0.89   1.00      0.00       2.3      29123       8292     67%       0%
-```
+## 2. Ledger stress test (iCRN, Qwen2.5-7B-Instruct, 2026-12-17, `runs/stress/`)
+
+Setup: 11-stage chains (`--rounds 4`) under the `stress` scenario, which includes behaviour changes that keep a
+function's name. `--behavior-check` was on and the labelling threshold was 100 tokens. There were 3 runs per
+setting. `aware@N` gives the ledger N tokens. `cut@N` is the same budget without buckets: it keeps the newest text.
+
+| | aware@300 | cut@300 | aware@100 | cut@100 |
+|---|---|---|---|---|
+| core (P0) items reaching the final stage, manual | **100%** | 0% | **100%** | 0% |
+| core (P0) items reaching the final stage, LangGraph | **100%** | 0% | **100%** | 4% |
+| items dropped per stage | 21–23 | 40–43 | 23–27 | 41–43 |
+| final, manual | 0.847 | 0.806 | 0.903 | 0.847 |
+| final, LangGraph | 0.903 | 0.958 | 0.903 | 0.903 |
+| retained, manual | 0.926 | 0.942 | 0.927 | 0.931 |
+
+- **The window was under real pressure:** 1,400–1,900 tokens of earlier text had to fit into 300 or 100.
+- **Buckets keep core items; newest-first cutting loses nearly all of them.** The labelled DECISIONS and FACTS
+  lines sit at the end of each answer, so cutting never reaches them.
+- **aware@N overruns its budget, which makes this comparison unequal.** Core items are never dropped, only
+  shortened, so it used 470 of 273 and 412 of 91 tokens on average (the first stage has no budget, which lowers
+  the averages). The 100% vs 0% is a design property, not a result at an equal window.
+- **Final scores are within noise at n = 3.** The 2 most recent answers, passed in full, carry the graded facts.
+- **Both LLM paths ran on real answers.** The behaviour check made about 2 calls per chain. Labelling was needed in
+  1 of 12 constrained chains.
+- **The 11-stage LangGraph runs repeat the cost result.** aware recomputed 29k tokens against lean2's 66k, and
+  aware@N recomputed 22–24k.
+- **The budgets did cut text:** prompt size fell from 55k (aware) to 51–52k (aware@N) in manual and from 56k to
+  47–48k in LangGraph.
+- **In manual, aware still costs more than lean2 at 11 stages** (55k vs 36k prompt) with no accuracy gain.
+
+## 3. KV-cache baseline (iCRN A100 20 GB slice, vLLM, Qwen2.5-7B, 45 chains)
+
+The prefix cache was cleared before each chain. Cache hits are as reported by vLLM. The run used earlier modes.
+
+| mode | tokens sent | recomputed (vLLM) | recomputed (our estimate) | cache hit | TTFT per call | time per chain |
+|---|---|---|---|---|---|---|
+| none | 28,059 | 7,956 | 7,641 | 72% | 0.29 s | 152 s |
+| full | 28,122 | 18,949 | 17,974 | 33% | 0.61 s | 153 s |
+| hybrid | 32,194 | 8,585 | 8,307 | 73% | 0.28 s | 172 s |
+| lean | 19,058 | 7,773 | 7,610 | 59% | 0.27 s | 180 s |
+| lean2 | 21,001 | 8,009 | 7,738 | 62% | 0.28 s | 187 s |
+
+- **Every mode except `full` reuses 60–75% of its prompt.** `full` breaks the cache because the repository it
+  re-reads sits near the top of the prompt.
+- **Our text-based recompute estimate (`ctxdrift/agents/kvcache.py`) is within 2–5% of vLLM's count.**
+- **Prompt reading is only 1–3% of run time;** generation dominates. With one chain at a time, better caching could
+  save only a few seconds per chain.
+
+### KV-cache component swapping (simulation only: future work)
+
+This idea keeps a KV entry per group of repository files, refreshed through V. In a token-cost simulation
+calibrated to the measured runs:
+
+| people changing the repository | 1 | 2 | 4 | 8 |
+|---|---|---|---|---|
+| compute vs lean2, 7-stage chain | +4% | +4% | −3% | −18% |
+| compute vs lean2, 13-stage chain | +9% | +4% | −11% | −31% |
+
+lean2's update notes grow with every change and are recomputed each time; component swapping folds changes into
+the cached components instead. Retention is untested, and a real implementation needs LMCache-style chunk reuse.
+
+Recomputed tokens per chain by repository size (1 person, 300 simulated chains per scenario, calibrated to the
+measured runs: none 7.7k simulated vs 7.7k measured, lean2 7.2k vs 8.0k):
+
+| strategy | repo ×1 | ×10 | ×30 | stale reads |
+|---|---|---|---|---|
+| none | 7.7k | 34.8k | 95.0k | ~14 |
+| full | 18.4k | 138.8k | 417.2k | 0 |
+| **lean2** | **7.2k** | **22.3k** | **56.6k** | 0 |
+| KV, separate cache per agent + V | 9.8k | 45.2k | 127.2k | 0 |
+| KV, shared, refresh on any file change (no V) | 8.5k | 38.8k | 109.9k | 0 |
+| KV, shared + V, refresh on every fact change | 8.8k | 35.4k | 97.8k | 0 |
+| KV, shared + V, refresh after > 2 changes (bound s) | 7.6k | 25.2k | 65.4k | 0 |
+| KV, shared, never refreshed | 6.7k | 21.5k | 55.1k | ~12 |
+
+- **Sharing** saves about 23% against a cache per agent, **V-based invalidation** about 11% against refreshing on
+  any file change, and **the staleness bound** another 33% (all at 30× size).
+- **A shared cache without refresh is cheapest but reads ~12 stale components per chain;** V removes them.
+- **With one person, lean2 stays about 13% cheaper than the best KV design at every size,** because it appends short
+  notes instead of replacing content.
+
+Per language (1 person, simulated):
+
+| language | none prompt | lean2 prompt | lean2 saving | lean2 recomputed | best KV recomputed |
+|---|---|---|---|---|---|
+| JavaScript | 26.9k | 19.4k | −28% | 7.2k | 7.5k (+4%) |
+| Python | 22.6k | 16.3k | −28% | 6.7k | 7.0k (+4%) |
+| Java | 26.8k | 21.0k | −22% | 7.5k | 7.8k (+4%) |
+| C++ | 26.5k | 16.7k | −37% | 6.8k | 7.0k (+3%) |
+
+`none` sees about 12–13 stale reads per chain in every language. KV peak context is only 3–4% smaller than lean2's.
+The language runs (`scripts/run_languages.sh`) will measure retention for real.
+
+## 4. Earlier runs (Ollama, then vLLM on a rented A40; earlier modes)
+
+Final (lead) retained, mean over 9 chains, with the paired gain over `none` (`*` = more than 2 standard errors).
+
+| mode | 7B, iCRN 2026-11-17 | 14B, iCRN 2026-11-17 | 7B, A40 2026-11-30 | 14B, A40 2026-11-30 |
+|---|---|---|---|---|
+| none | 0.63 | 0.48 | 0.73 | 0.60 |
+| full | 0.68 (+0.06) | 0.76 (+0.28*) | 0.83 (+0.11) | 0.87 (+0.27*) |
+| hybrid | 0.93 (+0.31*) | 0.95 (+0.47*) | 0.93 (+0.21*) | 0.96 (+0.36*) |
+| lean | 0.92 (+0.29*) | 0.89 (+0.41*) | 0.96 (+0.23*) | 0.98 (+0.38*) |
+| lean2 | 0.97 (+0.34*) | 1.00 (+0.52*) | 0.92 (+0.20*) | 0.80 (+0.20) |
+| restart | – | – | 0.84 (+0.12*) | 0.78 (+0.18*) |
+| interval | – | – | 0.96 (+0.23*) | 0.92 (+0.32*) |
+| commit | – | – | 0.92 (+0.19*) | 0.93 (+0.33*) |
+
+Prompt tokens per chain: none / full / restart about 28–43k, lean2 about 20k.
+
+On the A40 14B run, lean2's lead committed no files in any of its 9 chains.
+
+### 7B, 2026-12-04 (`runs/20261204-214108`, 45 chains, without `--lockstep`)
+
+| mode | retained | final | prompt |
+|---|---|---|---|
+| none | 0.80 | 0.67 | 28.1k |
+| full | 0.88 | 0.75 | 28.0k |
+| hybrid | 0.92 | 0.99 | 30.1k |
+| lean | 0.92 | 0.86 | 18.2k |
+| **lean2** | **0.964 ± 0.011** | **0.97** | **20.6k** |
+
+- **lean2 beat none in all 9 paired chains (9/0/0):** +0.167 retained and +0.298 final, both significant.
+- **Researcher retained: lean 0.759, lean2 0.956.** Giving the researcher the relevant code is why lean2 exists.
+- Caveats: modes did not face identical changes (the modifier ran in parallel), moderate run 2 had no changes, and
+  only 8 of 45 PRs passed tests.
+
+### 7B, manual, 1 person, 2 runs per scenario (before `aware`)
+
+| | retained | final | prompt |
+|---|---|---|---|
+| none | 0.72–0.85 | 0.25–0.80 | ~28k |
+| hybrid | 0.83–0.95 | 0.60–1.00 | 30–34k |
+| **lean2** | **0.94–0.96** | **1.00 in all three scenarios** | **~19–20k** |
+
+- **full has zero staleness but retained only 0.75–0.86,** with 2.5× the recomputation (17–21k vs ~7k) and a 27–40%
+  cache hit, because rewriting the repository text breaks the prefix.
+- **hybrid breaks down on churn** (0.83 retained, 0.60 final): notes about reverts and withdrawn PRs confuse it.
+- **lean2's cache hit is lower (66% vs 82% for none) only because its prompts are smaller;** absolute recomputation is
+  the same or lower (6.3–7.3k vs 7.2–7.9k).
+- **heavy had 0% first-try merges in every mode but 100% after rebase,** so the rebase step works.

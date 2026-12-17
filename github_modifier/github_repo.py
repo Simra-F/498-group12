@@ -1,8 +1,5 @@
-"""The real GitHub repository, behind the same interface as ctxdrift.repo.LocalRepo.
-Writes go through the Git Data API (one atomic commit per change), so GitHub Pages redeploys on every commit.
-Live watch mode adds: a tracking issue the MAS comments on after every subagent, and polling (`poll()`) that turns
-changes made by anyone else (a person on github.com) into events, so V hears about them like a webhook would.
-Token: $GITHUB_TOKEN, else `gh auth token`."""
+"""A real GitHub repository behind the same interface as ctxdrift.repo.LocalRepo.
+Writes go through the Git Data API, one commit per change. Token: $GITHUB_TOKEN, else `gh auth token`."""
 from __future__ import annotations
 import base64
 import os
@@ -11,8 +8,8 @@ import uuid
 
 import requests
 
-from ctxdrift.repo import MARKER, WATCH_MARKER, BaseRepo, clean, is_text, proposed_names
-from ctxdrift.symbols import extract
+from ctxdrift.repository.repo import MARKER, BaseRepo, clean, is_text, proposed_names
+from ctxdrift.repository.symbols import extract
 
 
 def _gh_token():
@@ -30,11 +27,8 @@ class GitHubRepo(BaseRepo):
         self.s = requests.Session()
         self.s.headers.update({"Authorization": f"Bearer {token or os.getenv('GITHUB_TOKEN') or _gh_token()}",
                                "Accept": "application/vnd.github+json"})
-        self._blobs: dict = {}   # blob sha -> text (so re-reading the repo only downloads changed files)
+        self._blobs: dict = {}
         self._pr_names: dict = {}
-        self._expected = None    # live watch: what main should look like given our own writes (for poll())
-        self._known_issues: dict = {}
-        self._known_prs: dict = {}
 
     @property
     def url(self):
@@ -51,7 +45,6 @@ class GitHubRepo(BaseRepo):
             raise RuntimeError(f"GitHub {method} {path} -> {r.status_code}: {r.text[:300]}")
         return r.json() if r.content else {}
 
-    # --- reads --------------------------------------------------------------------------------
     def _head(self, branch):
         return self._req("GET", f"/git/ref/heads/{branch}")["object"]["sha"]
 
@@ -69,10 +62,9 @@ class GitHubRepo(BaseRepo):
 
     def issues(self):
         items = self._req("GET", "/issues", params={"state": "all", "per_page": 100})
-        # reason: GitHub's state_reason ("completed" / "not_planned"), so a finished issue is not treated as withdrawn
         return [{"number": i["number"], "title": i["title"], "body": clean(i.get("body")), "state": i["state"],
                  "reason": i.get("state_reason")}
-                for i in items if "pull_request" not in i and WATCH_MARKER not in (i.get("body") or "")]
+                for i in items if "pull_request" not in i]
 
     def prs(self):
         items = self._req("GET", "/pulls", params={"state": "all", "per_page": 100})
@@ -80,7 +72,7 @@ class GitHubRepo(BaseRepo):
                  "body": clean(p.get("body"))} for p in items]
 
     def pr_names(self, number) -> tuple:
-        """(added, removed) public symbols, read from the PR's diff (cached: a PR's content rarely changes)."""
+        """(added, removed) public symbols, read from the PR's diff."""
         if number not in self._pr_names:
             added, removed = {}, {}
             for f in self._req("GET", f"/pulls/{number}/files", params={"per_page": 100}):
@@ -91,7 +83,6 @@ class GitHubRepo(BaseRepo):
             self._pr_names[number] = (tuple(sorted(plus - minus)), tuple(sorted(minus - plus)))
         return self._pr_names[number]
 
-    # --- writes -------------------------------------------------------------------------------
     def checkpoint(self):
         """The commit a PR is based on."""
         return self._head(self.branch)
@@ -105,7 +96,7 @@ class GitHubRepo(BaseRepo):
             body["base_tree"] = self._req("GET", f"/git/commits/{head}")["tree"]["sha"]
         tree = self._req("POST", "/git/trees", json=body)["sha"]
         body = {"message": message, "tree": tree, "parents": [head]}
-        if author:   # contributor persona as the commit author (example.com: reserved, reaches nobody)
+        if author:
             body["author"] = {"name": author, "email": f"{author}@users.noreply.example.com"}
         sha = self._req("POST", "/git/commits", json=body)["sha"]
         self._req("PATCH", f"/git/refs/heads/{branch}", json={"sha": sha})
@@ -114,36 +105,19 @@ class GitHubRepo(BaseRepo):
     def commit(self, message, changes, author="maintainer-bot"):
         with self.lock:
             sha = self._commit(self.branch, message, changes, author=author)
-            if self._expected is not None:
-                self._expected.update({p: c for p, c in changes.items() if c is not None})
-                for p in [p for p, c in changes.items() if c is None]:
-                    self._expected.pop(p, None)
         self._emit(kind="commit", message=message, changes=dict(changes), author=author, sha=sha[:7])
 
     def open_issue(self, title, body, author="maintainer-bot"):
         j = self._req("POST", "/issues", json={"title": title, "body": f"{body}\n\n(by {author})\n{MARKER}"})
-        self._known_issues[j["number"]] = "open"
         self._emit(kind="issue_open", number=j["number"], title=title, body=clean(j["body"]), author=author)
         return j["number"]
 
     def close_issue(self, number):
         j = self._req("PATCH", f"/issues/{number}", json={"state": "closed"})
-        self._known_issues[number] = "closed"
         self._emit(kind="issue_close", number=number, title=j["title"], body=clean(j.get("body")))
 
-    def comment(self, number, body):
-        self._req("POST", f"/issues/{number}/comments", json={"body": body})
-
-    def open_tracking_issue(self, title, body) -> int:
-        """Live watch: an issue that records one MAS run (not a repo fact: V and the agents never see it)."""
-        j = self._req("POST", "/issues", json={"title": title, "body": f"{body}\n\n{WATCH_MARKER}"})
-        return j["number"]
-
-    def close_tracking_issue(self, number):
-        self._req("PATCH", f"/issues/{number}", json={"state": "closed"})
-
     def open_pr(self, title, body, changes, author="maintainer-bot", base=None):
-        """base = the commit the changes were written against (so GitHub does a real three-way merge)."""
+        """base: the commit the changes were written against, so GitHub does a real three-way merge."""
         branch = f"ctxdrift/{uuid.uuid4().hex[:8]}"
         with self.lock:
             start = base or self._head(self.branch)
@@ -153,7 +127,6 @@ class GitHubRepo(BaseRepo):
                                               "body": f"{body}\n\n(by {author})\n{MARKER}"})
         names = proposed_names(self._files_at(start, changes), changes)
         self._pr_names[j["number"]] = names
-        self._known_prs[j["number"]] = "open"
         self._emit(kind="pr_open", number=j["number"], title=title, author=author, url=j["html_url"], body=body, names=names)
         return j["number"]
 
@@ -174,57 +147,17 @@ class GitHubRepo(BaseRepo):
         with self.lock:
             r = self.s.put(f"{self.api}/pulls/{number}/merge", json={"merge_method": "squash"}, timeout=60)
         if r.status_code != 200:
-            return False            # merge conflict / not mergeable
+            return False
         title = self._req("GET", f"/pulls/{number}")["title"]
-        self._known_prs[number] = "merged"
-        if self._expected is not None:
-            self._expected = self.files()
-        self._emit(kind="pr_merge", number=number, title=title, changes=None)   # V re-reads the repo
+        self._emit(kind="pr_merge", number=number, title=title, changes=None)
         return True
 
     def close_pr(self, number):
         j = self._req("PATCH", f"/pulls/{number}", json={"state": "closed"})
-        self._known_prs[number] = "closed"
         self._emit(kind="pr_close", number=number, title=j["title"])
 
-    # --- live watch: changes made by anyone else --------------------------------------------------
-    def start_watch(self):
-        """Remember the current state; from now on poll() reports anything this tool did not do."""
-        self._expected = self.files()
-        self._known_issues = {i["number"]: i["state"] for i in self.issues()}
-        self._known_prs = {p["number"]: p["state"] for p in self.prs()}
-
-    def poll(self) -> list:
-        """Emit events for external changes since the last poll (what a webhook would deliver). Returns them."""
-        if self._expected is None:
-            return []
-        found = []
-        with self.lock:
-            files = self.files()
-            changed = {p: files.get(p) for p in set(files) | set(self._expected) if files.get(p) != self._expected.get(p)}
-            self._expected = files
-        if changed:
-            found.append(dict(kind="commit", message=f"external change to {', '.join(sorted(changed)[:3])}",
-                              changes=changed, author="external"))
-        for i in self.issues():
-            if self._known_issues.get(i["number"]) != i["state"]:
-                self._known_issues[i["number"]] = i["state"]
-                found.append(dict(kind="issue_open" if i["state"] == "open" else "issue_close", number=i["number"],
-                                  title=i["title"], body=i["body"], author="external"))
-        for pr in self.prs():
-            if self._known_prs.get(pr["number"]) != pr["state"]:
-                self._known_prs[pr["number"]] = pr["state"]
-                kind = {"open": "pr_open", "merged": "pr_merge", "closed": "pr_close"}[pr["state"]]
-                found.append(dict(kind=kind, number=pr["number"], title=pr["title"], body=pr["body"], author="external",
-                                  **({"changes": None} if kind == "pr_merge" else {})))
-        for e in found:
-            self._emit(**e)
-        return found
-
     def reset(self, seed_files: dict, label: str = "seed"):
-        """Restore main to the seed files with one normal (non-force) commit, close everything this tool opened
-        and delete its branches. Run before each experiment run so every run starts from the same state.
-        Live-watch tracking issues stay open: they are the record of earlier runs."""
+        """Restore main to the seed files (one normal commit), close everything this tool opened, delete its branches."""
         with self.lock:
             self._commit(self.branch, f"reset: restore {label} state (ctxdrift)", seed_files, base=False)
         for item in self._req("GET", "/issues", params={"state": "open", "per_page": 100}):

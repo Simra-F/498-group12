@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# The "keep up" experiments: can a multi-agent system building ONE feature keep up while people keep changing the
-# repository? Needs a running vLLM server (bash scripts/serve_vllm.sh). Results go to runs/keepup/<experiment>/.
+# The keep-up experiments: can a multi-agent system building one feature keep up while people change the repository?
+# Needs a running vLLM server (bash scripts/serve_vllm.sh). Results go to runs/keepup/<experiment>/.
+# The language experiment is separate: scripts/run_languages.sh.
 #
-#   bash scripts/run_keepup.sh                 # the main five experiments (not bounds / behavior)
-#   bash scripts/run_keepup.sh engines         # only some: baselines | engines | pressure | languages | realtime | bounds | behavior
-#   ENGINES=langchain bash scripts/run_keepup.sh engines   # only some engines (default: manual langgraph langchain)
-#   RUNS=3 bash scripts/run_keepup.sh engines  # fewer runs per setting (default 5)
+#   bash scripts/run_keepup.sh                       # baselines engines pressure realtime
+#   bash scripts/run_keepup.sh pressure stress       # only some experiments
+#   ENGINES=langchain RUNS=3 bash scripts/run_keepup.sh engines
 #
-#   baselines  the earlier methods (none, lean, lean2 and the related-practice baselines restart / interval / commit)
-#              next to the new setup (aware), in ONE run, so every gain is paired on the same repository changes
-#   engines    manual vs LangGraph vs LangChain (framework defaults), modes none/full/hybrid/lean2/aware, JavaScript
-#   pressure   1, 2 and 4 people changing the repository at the same time, modes none/lean2/aware
-#   languages  Python, Java and C++ sandboxes, modes none/full/hybrid/lean2/aware (JavaScript comes from `engines`)
-#   realtime   people act in parallel with the agents (not between stages): the realistic, non-paired setting
-#   bounds     a looser staleness bound: lean2 and aware with s = 3 (updates only once >3 relevant changes pile up)
-#   behavior   aware with --behavior-check (an LLM judges code changes that keep a function's name), manual + LangGraph
+#   baselines  none, full, lean2, aware and the related-practice baselines restart / interval / commit, paired
+#   engines    manual vs LangGraph vs LangChain, modes none/full/lean2/aware
+#   pressure   1, 2 and 4 people changing the repository at once, modes none/lean2/aware
+#   realtime   people act in parallel with the agents instead of between stages
+#   bounds     lean2 and aware with s = 3
+#   behavior   aware with --behavior-check
+#   stress     11-stage chains under the "stress" scenario with small ledger budgets (aware@N vs cut@N);
+#              results go to runs/stress/
 set -uo pipefail
 cd "$(dirname "$0")/.."
 MODEL="${MODEL:-Qwen/Qwen2.5-7B-Instruct}"
@@ -22,52 +22,52 @@ BASE_URL="${BASE_URL:-http://localhost:8000/v1}"
 RUNS="${RUNS:-5}"
 SCENARIOS="${SCENARIOS:-moderate,heavy,churn}"
 OUT=runs/keepup
-EXPS="${*:-baselines engines pressure languages realtime}"
+EXPS="${*:-baselines engines pressure realtime}"
 ENGINES="${ENGINES:-manual langgraph langchain}"
 
 curl -s "${BASE_URL%/v1}/v1/models" >/dev/null || { echo "No vLLM server at $BASE_URL. Run: bash scripts/serve_vllm.sh"; exit 1; }
 
-run() {   # run <experiment> <label> <args...>
+DONE=()
+run() {   # run <experiment> <label> <args...>   (SCEN / DEST override the scenarios / results folder)
   local exp=$1 label=$2; shift 2
-  mkdir -p "$OUT/$exp" logs
+  local dest="${DEST:-$OUT/$exp}" log="logs/keepup_${exp}_${label}.log"
+  mkdir -p "$dest" logs
   echo "== $exp / $label  ($(date +%H:%M))"
-  python3 -u -m ctxdrift.run_experiment --backend vllm --base-url "$BASE_URL" --mas-model "$MODEL" \
-    --temperature 0 --runs "$RUNS" --scenarios "$SCENARIOS" --s 0 --t-max -1 --out "$OUT/$exp" "$@" \
-    > "logs/keepup_${exp}_${label}.log" 2>&1 \
-    && echo "   $(tail -1 "logs/keepup_${exp}_${label}.log")" \
-    || { echo "   FAILED: see logs/keepup_${exp}_${label}.log"; tail -5 "logs/keepup_${exp}_${label}.log"; }
+  if python3 -u -m ctxdrift.run_experiment --backend vllm --base-url "$BASE_URL" --mas-model "$MODEL" \
+      --temperature 0 --runs "$RUNS" --scenarios "${SCEN:-$SCENARIOS}" --s 0 --out "$dest" "$@" > "$log" 2>&1; then
+    echo "   $(tail -1 "$log")"
+    DONE+=("$(tail -1 "$log" | sed 's/^Saved to //')")
+  else
+    echo "   FAILED: see $log"; tail -5 "$log"
+  fi
 }
 
 for exp in $EXPS; do
   case $exp in
     baselines)
-      run baselines manual --modes none,full,lean,lean2,aware,restart,interval,commit --lockstep ;;
+      run baselines manual --modes none,full,lean2,aware,restart,interval,commit --lockstep ;;
     engines)
-      for e in $ENGINES; do
-        run engines "$e" --engine "$e" --modes none,full,hybrid,lean2,aware --lockstep
-      done ;;
+      for e in $ENGINES; do run engines "$e" --engine "$e" --modes none,full,lean2,aware --lockstep; done ;;
     pressure)
-      for n in 1 2 4; do
-        run pressure "people$n" --contributors "$n" --modes none,lean2,aware --lockstep
-      done ;;
-    languages)
-      for t in python java cpp; do
-        run languages "$t" --task "$t" --modes none,full,hybrid,lean2,aware --lockstep
-      done ;;
+      for n in 1 2 4; do run pressure "people$n" --contributors "$n" --modes none,lean2,aware --lockstep; done ;;
     realtime)
       run realtime people2 --contributors 2 --modes none,lean2,aware ;;
     bounds)
-      for e in manual langgraph; do
-        run bounds "${e}_s3" --engine "$e" --modes lean2,aware --lockstep --s 3
-      done ;;
+      for e in manual langgraph; do run bounds "${e}_s3" --engine "$e" --modes lean2,aware --lockstep --s 3; done ;;
     behavior)
+      for e in manual langgraph; do run behavior "$e" --engine "$e" --modes aware --lockstep --behavior-check; done ;;
+    stress)
       for e in manual langgraph; do
-        run behavior "$e" --engine "$e" --modes aware --lockstep --behavior-check
+        DEST=runs/stress SCEN=stress run stress "$e" --engine "$e" --rounds 4 --lockstep --behavior-check \
+          --ledger-llm-threshold 100 --modes lean2,aware,aware@300,aware@100,cut@300,cut@100
       done ;;
-    *) echo "unknown experiment: $exp (baselines | engines | pressure | languages | realtime | bounds | behavior)"; exit 1 ;;
+    *) echo "unknown experiment: $exp"; exit 1 ;;
   esac
 done
 
+[ ${#DONE[@]} -eq 0 ] && exit 1
 echo
-echo "== Comparison"
-python3 statistics/compare.py "$OUT"/*/* --csv "$OUT/keepup.csv"
+echo "== Comparison (this invocation only)"
+csv="$OUT/keepup.csv"
+[[ " $EXPS " == *" stress "* ]] && csv=runs/stress/stress.csv
+python3 -m analysis.compare "${DONE[@]}" --csv "$csv"

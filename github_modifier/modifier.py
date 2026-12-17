@@ -1,13 +1,9 @@
-"""Agent 2: a single-agent open-weight LLM (e.g. Qwen) that keeps modifying the repository while the MAS works.
-The scenario decides WHEN and WHAT KIND of change happens; the LLM decides the specifics (which symbol, the new
-name, the cosmetic values, the commit message). Invalid LLM output falls back to a rule-based choice.
-Everything repository-specific (requirement issues, helpers, cosmetic edits, status line) comes from the task file,
-so the same modifier works on the JavaScript, Python, Java and C++ sandboxes.
+"""The people changing the repository while the MAS works.
 
-If a `verify` function is given (the repository's own test command), a commit to main only lands when the project
-still passes its tests, like a contributor who runs CI before pushing; otherwise the change is skipped.
-
-Truth is the modifier's exact record of what it did; the tracker grades the MAS against it."""
+The scenario decides when and what kind of change happens; the LLM (optional) picks the specifics: which symbol,
+the new name, the cosmetic values, the commit message. Invalid or missing LLM output falls back to a rule.
+Everything repository-specific comes from the task file. With `verify`, a commit only lands if the repository's
+tests still pass. Truth is the exact record of what was done; scoring grades the MAS against it."""
 from __future__ import annotations
 import html
 import json
@@ -15,8 +11,8 @@ import random
 import re
 import threading
 
-from ctxdrift.symbols import extract, identifiers, rename, renameable, valid_new_name
-from ctxdrift.taskspec import add_rule
+from ctxdrift.repository.symbols import identifiers, rename, renameable, valid_new_name
+from ctxdrift.repository.taskspec import add_rule
 
 SYNONYMS = {"load": "fetch", "fetch": "read", "read": "get", "get": "load", "save": "persist", "persist": "store",
             "store": "write", "write": "save", "add": "create", "create": "insert", "insert": "add",
@@ -32,16 +28,15 @@ Reply with ONLY a JSON object:
 
 
 class Truth:
-    """Ground truth: current name of every original symbol, names that are no longer (or never were) on main,
-    and the requirement issues that are open."""
+    """Current name of every tracked symbol, names that are no longer (or never were) on main, open requirements."""
 
     def __init__(self, symbols, base_facts):
-        self.current = {s: s for s in symbols}      # original name -> current name on main
-        self.history = set(symbols)                 # every name a tracked symbol has ever had
-        self.proposed = set()                       # names that only exist on unmerged/rejected PR branches
-        self.requirements = {}                      # open issue number -> Requirement
+        self.current = {s: s for s in symbols}
+        self.history = set(symbols)
+        self.proposed = set()
+        self.requirements = {}
         self.base_facts = list(base_facts)
-        self.extra_facts = []                       # rules that arrived with contributor-added helpers
+        self.extra_facts = []
         self.lock = threading.RLock()
 
     def add_symbol(self, name, fact=None):
@@ -72,21 +67,20 @@ class Truth:
 class Modifier:
     def __init__(self, repo, truth, level, task, llm=None, seed=0, clock=None, verify=None, tag="modifier"):
         self.repo, self.truth, self.level, self.task, self.llm = repo, truth, level, task, llm
-        self.tag = tag                      # label in the log ("modifier", or "person 2" in a crowd)
+        self.tag = tag
         self.reqs, self.helpers, self.contributors = list(task.requirements), list(task.helpers), list(task.contributors)
-        self.verify = verify                # files -> True/False/None (None = could not run the tests)
+        self.verify = verify
         self.author = self.contributors[0]
         self.rng = random.Random(seed)
         self.clock = clock
         self.log: list[dict] = []
-        self.renames: list[tuple] = []      # (old, new) on main, most recent last (for reverts)
-        self.open_prs: dict = {}            # pr number -> (old, new)
+        self.renames: list[tuple] = []
+        self.open_prs: dict = {}
         self._stop = threading.Event()
         self._thread = None
 
-    # --- scheduling ---------------------------------------------------------------------------
     def start(self):
-        """Run in parallel with the MAS: wait an exponential time (mean = one MAS stage / rate), act, repeat."""
+        """Act at exponential intervals (mean = one MAS stage / rate), in parallel with the MAS."""
         if self.level.rate > 0:
             self._thread = threading.Thread(target=self._loop, daemon=True)
             self._thread.start()
@@ -101,7 +95,7 @@ class Modifier:
             self.act()
 
     def step(self):
-        """Lockstep mode (reproducible): act Poisson(rate) times, called by the MAS before each stage."""
+        """Lockstep: act Poisson(rate) times, before each MAS stage."""
         k, t = 0, self.rng.expovariate(1.0) if self.level.rate > 0 else 2.0
         while self.level.rate > 0 and t < self.level.rate:
             k += 1
@@ -116,11 +110,11 @@ class Modifier:
         if not ops:
             return None
         op = self.rng.choices(list(ops), weights=list(ops.values()))[0]
-        self.author = self.rng.choice(self.contributors)      # many people contribute to an open-source repo
-        with self.truth.lock:                     # repo write + truth update are one atomic step
+        self.author = self.rng.choice(self.contributors)
+        with self.truth.lock:
             try:
                 rec = getattr(self, "_" + op)()
-            except Exception as e:                # a failed API call must not kill the thread
+            except Exception as e:
                 rec = {"op": op, "error": str(e)[:200]}
         rec.update(op=op, author=self.author, repo_version=self.repo.version, actor=self.tag)
         self.log.append(rec)
@@ -131,12 +125,12 @@ class Modifier:
         return {"issue": len(self.truth.requirements) < len(self.reqs),
                 "close_issue": bool(self.truth.requirements),
                 "revert": bool(self._revertable()),
-                "pr_merge": bool(self.open_prs), "pr_reject": bool(self.open_prs), "pr_supersede": bool(self.open_prs),
-                "add_helper": bool(self._missing_helpers())}.get(op, True)
+                "pr_merge": bool(self.open_prs), "pr_reject": bool(self.open_prs),
+                "add_helper": bool(self._missing_helpers()),
+                "behavior": bool(self._open_behaviors())}.get(op, True)
 
-    # --- LLM ----------------------------------------------------------------------------------
     def _ask(self, op, symbols):
-        if not self.llm or self.llm.backend in ("mock", "sim"):
+        if not self.llm or self.llm.backend == "mock":
             return {}
         try:
             cosmetic = ", ".join(f'"{c.name}": "<new {c.name}>"' for c in self.task.cosmetic) or '"note": "<text>"'
@@ -150,7 +144,7 @@ class Modifier:
     def _pick_rename(self):
         files = self.repo.files()
         symbols = sorted(renameable(files) & set(self.truth.current.values()))
-        taken = self.truth.history | self.truth.proposed | identifiers(files)   # never collide with any name in the code
+        taken = self.truth.history | self.truth.proposed | identifiers(files)
         p = self._ask("rename", symbols)
         old, new = p.get("symbol"), p.get("new_name")
         if old not in symbols or not valid_new_name(new, taken):
@@ -167,7 +161,7 @@ class Modifier:
             cand = SYNONYMS[m.group(1)] + m.group(2)
         elif old.isupper():
             cand = self.rng.choice(["APP_", "TASKBOX_", "UI_"]) + old
-        elif "_" in old:                          # snake_case (Python, C)
+        elif "_" in old:
             cand = "new_" + old
         else:
             cand = "new" + old[0].upper() + old[1:]
@@ -175,9 +169,8 @@ class Modifier:
             cand += "2"
         return cand
 
-    # --- operations ---------------------------------------------------------------------------
     def _commit(self, message, changes, files):
-        """Every commit also updates the status line (site footer / README), so each change is visible live."""
+        """Commit, also updating the task's status line so each change is visible on GitHub."""
         st = self.task.status
         if st and (st["file"] in changes or st["file"] in files):
             text = changes.get(st["file"], files[st["file"]])
@@ -187,7 +180,7 @@ class Modifier:
         self.repo.commit(message, changes, author=self.author)
 
     def _passes(self, files, changes) -> bool:
-        """The repository's tests on main + these changes (True if no test runner is configured or available)."""
+        """Tests pass on main + changes (True when no test runner is available)."""
         if not self.verify:
             return True
         merged = {**files, **changes}
@@ -204,7 +197,7 @@ class Modifier:
         return {"old": old, "new": new, "source": source, "summary": f"commit  {msg}"}
 
     def _cosmetic(self):
-        """Harmless edits from the task file (site title/tagline/colour, README tagline): no fact changes."""
+        """A harmless edit from the task file (title, tagline, colour): no fact changes."""
         files = self.repo.files()
         p = self._ask("cosmetic", [])
         values, changes = {}, {}
@@ -278,31 +271,26 @@ class Modifier:
         self.repo.close_pr(n)
         return {"number": n, "summary": f"PR      #{n} rejected"}
 
-    def _pr_supersede(self):
-        """A reviewer asks for a different name: a new PR replaces the old one ("Supersedes #n"), then it is closed."""
-        n = self.rng.choice(sorted(self.open_prs))
-        old, proposed = self.open_prs.pop(n)
+    def _open_behaviors(self):
         files = self.repo.files()
-        if old not in extract(files):
-            self.repo.close_pr(n)
-            return {"number": n, "summary": f"PR      #{n} closed ({old} is gone)"}
-        taken = self.truth.history | self.truth.proposed | identifiers(files) | {proposed}
-        new = self._fallback_name(old, taken)
-        msg = f"refactor: rename {old} to {new}"
-        m = self.repo.open_pr(msg, f"Supersedes #{n}: rename `{old}` to `{new}` instead of `{proposed}`.",
-                              rename(files, old, new), author=self.author)
-        self.repo.close_pr(n)
-        self.open_prs[m] = (old, new)
-        self.truth.proposed.add(new)
-        return {"number": m, "replaces": n, "old": old, "new": new, "summary": f"PR      #{m} opened, supersedes #{n}: {msg}"}
+        return [b for b in self.task.behaviors if b.file in files and re.search(b.pattern, files[b.file])]
 
+    def _behavior(self):
+        """Change what a function does, keeping its name and signature."""
+        b = self.rng.choice(self._open_behaviors())
+        files = self.repo.files()
+        changes = {b.file: re.sub(b.pattern, lambda m: b.replacement, files[b.file], count=1)}
+        if not self._passes(files, changes):
+            return {"symbol": b.symbol, "skipped": True, "summary": f"skipped {b.description} (tests failed)"}
+        self._commit(b.description, changes, files)
+        return {"symbol": b.symbol, "summary": f"commit  {b.description}"}
 
     def _missing_helpers(self):
         files = self.repo.files()
         return [h for h in self.helpers if h.path not in files]
 
     def _add_helper(self):
-        """A contributor adds a shared module (and maybe a rule that new code must use it)."""
+        """Add a shared helper module, possibly with a rule that new code must use it."""
         h = self.rng.choice(self._missing_helpers())
         files = self.repo.files()
         changes = dict(h.files)
@@ -321,11 +309,9 @@ class Modifier:
 
 
 class Crowd:
-    """Several people changing the repository at the same time, each an independent Modifier with its own pace,
-    seed and event budget (so more people = more pressure). They share the repository and the Truth; Truth's lock
-    makes every repo write + truth update atomic, so concurrent people never corrupt the ground truth.
-    Same interface as Modifier (start / stop / step / log), so the experiment uses either one.
-    A crowd of one is exactly the single Modifier (same seed), so old results stay reproducible."""
+    """Several people changing the repository at once, each an independent Modifier with its own seed and event
+    budget. They share the repository and the Truth (its lock makes each write atomic). A crowd of one is exactly
+    the single Modifier."""
 
     def __init__(self, n, repo, truth, level, task, llm=None, seed=0, clock=None, verify=None):
         self.people = [Modifier(repo, truth, level, task, llm, seed=seed if i == 0 else seed + 7919 * i,
@@ -341,7 +327,6 @@ class Crowd:
             p.stop()
 
     def step(self):
-        """Lockstep: every person gets their turn before each MAS stage."""
         for p in self.people:
             p.step()
 
@@ -351,7 +336,7 @@ class Crowd:
 
 
 class HopClock:
-    """Running average of how long one MAS stage takes; scales the modifier's waiting times."""
+    """Running average of one MAS stage's duration; scales the modifiers' waiting times."""
 
     def __init__(self, hop_seconds=20.0):
         self.hop_seconds = hop_seconds
