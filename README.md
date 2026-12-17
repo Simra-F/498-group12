@@ -1,4 +1,4 @@
-# ctxdrift: keeping a multi-agent system current while people change the repository
+# Dynamic context synchronization for long-running,stateful software engineering multi-agent systems
 
 A multi-agent system (MAS) is building one feature while other people keep changing the same repository. They
 rename functions, open and close issues, and merge or reject PRs. If the agents keep working from the copy of the
