@@ -1,4 +1,4 @@
-"""Scoring of one agent output against the ground truth at the moment the agent started (see SCORE_CALCULATION.md).
+"""Scoring of one agent output against the ground truth at the moment the agent started.
 
   retention  = share of the required facts the output satisfies
   stale_rate = stale names mentioned / (stale + current names mentioned)

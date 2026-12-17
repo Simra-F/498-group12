@@ -46,7 +46,7 @@ status: {file: README.md, pattern: '(<!-- last-change -->).*?(<!-- /last-change 
 cosmetic:                             # harmless edits (no fact changes); pattern = (before)value(after)
   - {name: tagline, edits: [{file: README.md, pattern: '...'}], choices: [...], validate: optional regex}
 cosmetic_message: 'docs: new tagline "{tagline}"'
-facts:                                # what every agent output is graded on (SCORE_CALCULATION.md)
+facts:                                # what every agent output is graded on (ctxdrift/scoring.py)
   - {name: reads_via_storage, any_of: ['\b<<load_tasks>>\b']}   # <<x>> = CURRENT name of the symbol first called x
   - {name: no_external_libs, none_of: ['...']}
 requirements:                         # issues the modifier may open mid-task; the fact replaces the one of the same name
