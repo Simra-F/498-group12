@@ -4,7 +4,8 @@
            update notes when the agent has missed more than `s` relevant changes
   check()  after it: stale names fixed by code; if the output still contradicts V, the stage runs once more with
            V's corrections (recheck() then fixes names in the re-run's answer)
-  end()    score the output against the ground truth and record the stage's row
+  end()    score the output against the ground truth and record the stage's row (raw_* = the same score before
+           V fixed any names, so we can tell what the model wrote apart from what V corrected)
 
 Modes
   none      the snapshot taken when the task started, for every agent
@@ -145,6 +146,7 @@ class Sync:
             return text, False
         v, st = self.v, self.stage
         divergent = v.divergence(text, self.v0, self.task)
+        st["raw"] = evaluate(text, st["truth"])
         fixes = fixable(divergent)
         text = fix_names(text, fixes)
         st["code_fixes"] = len(fixes)
@@ -158,6 +160,7 @@ class Sync:
         return text, True
 
     def recheck(self, text) -> str:
+        self.stage["raw"] = evaluate(text, self.stage["truth"])     # the re-run's answer is the one that counts now
         return fix_names(text, fixable(self.v.divergence(text, self.v0, self.task)))
 
     def end(self, text, stats, **extra) -> dict:
@@ -173,8 +176,11 @@ class Sync:
         if self.clock:
             self.clock.update(stats["seconds"])
         self.calls_per_role[role] = self.calls_per_role.get(role, 0) + 1
+        score = evaluate(text, st["truth"])
+        raw = st.get("raw", score)                      # modes without the output check: nothing was fixed
         row = {"hop": self.hop, "role": role, "role_call": self.calls_per_role[role], "role_class": role_class(role),
-               **evaluate(text, st["truth"]),
+               **score, "raw_info_loss": raw["info_loss"], "raw_stale_rate": raw["stale_rate"],
+               "raw_stale_mentions": raw["stale_mentions"],
                "unseen_relevant": st["unseen_relevant"], "unseen_events": st["unseen_events"],
                "refreshed": st["refreshed"] or st["corrected"], "trigger": st["trigger"],
                "update_tokens": len(self.updates) // 4, "divergence": len(st["divergent"]),

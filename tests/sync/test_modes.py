@@ -23,6 +23,17 @@ def test_lean2_beats_no_sync_and_leaves_no_stale_names():
     assert not evaluate(final, truth.snapshot())["stale_mentions"]
 
 
+def test_raw_score_is_kept_before_names_are_fixed():
+    rows, _, _ = chain("lean2")
+    for r in rows:
+        assert r["raw_stale_rate"] >= r["stale_rate"]
+        assert set(r["stale_mentions"]) <= set(r["raw_stale_mentions"])
+    if any(r["code_fixes"] for r in rows):
+        assert any(r["raw_stale_mentions"] for r in rows)
+    none, _, _ = chain("none")
+    assert all(r["raw_info_loss"] == r["info_loss"] for r in none)
+
+
 def test_aware_keeps_a_ledger_of_earlier_stages():
     rows, final, _ = chain("aware")
     assert final and [r["role"] for r in rows] == default_roles()
