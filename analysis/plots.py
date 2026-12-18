@@ -1,5 +1,5 @@
 """Graphs of one run (drawn automatically by run_experiment): information loss, staleness and stale-name use per
-agent, loss per role, final loss against the number of repository changes, and token cost.
+agent, loss per role, final loss against the number of repository changes, token cost, and accuracy against cost.
   python3 -m analysis.plots runs/<timestamp>"""
 from __future__ import annotations
 import json
@@ -167,6 +167,34 @@ def cost(rows, path):
     plt.close(fig)
 
 
+def tradeoff(rows, path):
+    """Accuracy against cost, one point per mode: the lead's score against tokens recomputed per chain (mean +- se over
+    chains, changing scenarios only). Up and to the left is better."""
+    chains = defaultdict(list)
+    for r in rows:
+        if r["scenario"] != "static":
+            chains[(r["mode"], r["scenario"], r["run"])].append(r)
+    by_mode = defaultdict(lambda: ([], []))
+    for (mode, _, _), rs in chains.items():
+        last = max(r["hop"] for r in rs)
+        by_mode[mode][0].append(sum(r["recomputed_tokens"] for r in rs) / 1000)
+        by_mode[mode][1].append(statistics.mean(1 - r["info_loss"] for r in rs if r["hop"] == last))
+    fig, ax = plt.subplots(figsize=(5.2, 3.6))
+    _style_axes(ax)
+    ax.grid(axis="x", color=GRID, linewidth=0.8)
+    for mode, (cost_k, final) in by_mode.items():
+        (x, xse), (y, yse), st = _mean_se(cost_k), _mean_se(final), style(mode)
+        ax.errorbar(x, y, xerr=xse, yerr=yse, fmt=st["marker"], color=st["color"], markersize=8, capsize=3,
+                    elinewidth=1, label=st["label"])
+        ax.annotate(mode, (x, y), textcoords="offset points", xytext=(6, 5), fontsize=8, color=INK)
+    ax.set_xlabel("tokens recomputed per chain (thousands)", color=MUTED, fontsize=9)
+    ax.set_ylabel("final score (lead)", color=MUTED, fontsize=9)
+    ax.set_title("Accuracy vs. cost per mode", fontsize=11, color=INK, loc="left")
+    fig.tight_layout()
+    fig.savefig(path, dpi=200, facecolor="#fcfcfb")
+    plt.close(fig)
+
+
 def make_all(out_dir):
     out_dir = Path(out_dir)
     rows = json.loads((out_dir / "results.json").read_text())["rows"]
@@ -179,6 +207,7 @@ def make_all(out_dir):
     per_agent(rows, out_dir / "per_agent_loss.png")
     loss_vs_changes(rows, out_dir / "loss_vs_changes.png")
     cost(rows, out_dir / "cost.png")
+    tradeoff(rows, out_dir / "tradeoff.png")
     return sorted(p.name for p in out_dir.glob("*.png"))
 
 
