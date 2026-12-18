@@ -40,6 +40,8 @@ def chain_stats(rows):
             "prompt": sum(r["prompt_tokens"] for r in rs),
             "recomputed": sum(r["recomputed_tokens"] for r in rs),
             "calls": len(rs) + sum(r.get("extra_calls", 0) for r in rs),
+            "stale_written": sum(len(r.get("raw_stale_mentions", r["stale_mentions"])) for r in rs),
+            "stale_shipped": sum(len(r["stale_mentions"]) for r in rs),
         }
     return out
 
@@ -89,6 +91,13 @@ def main():
         print(f"{m:<10}{len(cs):>3}{r:>10.3f} +-{rse:.3f}{f:>10.3f} +-{fse:.3f}{statistics.mean(c['staleness'] for c in cs):>7.2f}"
               f"{statistics.mean(c['prompt'] for c in cs):>9.0f}{statistics.mean(c['recomputed'] for c in cs):>8.0f}"
               f"{statistics.mean(c['calls'] for c in cs):>7.1f}")
+
+    if "raw_stale_mentions" in rows[0]:
+        print("\n== Stale names per chain: written by the model -> left after V's name fix")
+        for m in modes:
+            cs = [v for (s, mm, _), v in chains.items() if mm == m and s in changing]
+            print(f"{m:<10}{statistics.mean(c['stale_written'] for c in cs):>6.2f} -> "
+                  f"{statistics.mean(c['stale_shipped'] for c in cs):.2f}")
 
     if "none" in modes:
         print("\n== Paired against the regular system (same scenario and run, so the same modifier changes)")
