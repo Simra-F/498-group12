@@ -77,7 +77,7 @@ bash scripts/serve_vllm.sh       # Qwen/Qwen2.5-7B-Instruct on localhost:8000
 ```bash
 bash scripts/run_keepup.sh                 # main experiments -> runs/keepup/
 bash scripts/run_keepup.sh stress          # only one experiment
-bash scripts/run_languages.sh              # lean2 in every language -> runs/languages/
+bash scripts/run_languages.sh              # none and lean2 in every language -> runs/languages/
 ```
 
 Or a single run by hand. Every run uses the same command, and the flags decide the engine, the repository and the

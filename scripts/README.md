@@ -8,7 +8,7 @@ Everything needed to set up a GPU machine and run the experiments. Run them from
 | `setup_vllm.sh` | installs vLLM in its own environment |
 | `serve_vllm.sh` | starts the model server (Qwen2.5-7B-Instruct on localhost:8000, prefix caching on) |
 | `run_keepup.sh` | the main experiments, results go to `runs/keepup/` |
-| `run_languages.sh` | lean2 in every language repository, results go to `runs/languages/` |
+| `run_languages.sh` | none and lean2 in every language repository, results go to `runs/languages/` |
 | `create_sandboxes.sh` | creates the GitHub sandbox repositories (only needed for `--github`) |
 
 ## Experiments in `run_keepup.sh`
